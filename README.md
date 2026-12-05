@@ -51,7 +51,7 @@ cargo clippy --all-targets --locked -- -D warnings
 To make the portable Windows ZIP using a local FFmpeg distribution:
 
 ```powershell
-./scripts/package.ps1 -FfmpegDirectory C:\ffmpeg\bin -BundleName Noclip-0.6.1
+./scripts/package.ps1 -FfmpegDirectory C:\ffmpeg\bin -BundleName Noclip-0.6.2
 ```
 
 The [user guide](docs/USER_GUIDE.md#develop) documents native capture, microphone, editor, group, and tray regression checks. These require an interactive Windows desktop and suitable capture/audio devices.

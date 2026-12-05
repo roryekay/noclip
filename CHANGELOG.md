@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.2 — 2026-12-05
+
+- Flash the white recording border once per enabled screen/application, instead of repeating it whenever a capture or encoder reconnects.
+- Turning a source's rec off and on allows one fresh flash. Previews remain borderless.
+
+Validation: 29 tests; native capture/encoder recovery verifies the flash stays consumed, re-enabling rec allows a fresh indicator, and the border still disappears after one second.
+
 ## 0.6.1 — 2026-12-05
 
 - Fixed regular clipping when monitors are recording but the selected/default application is absent or unavailable.

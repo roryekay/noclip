@@ -79,6 +79,7 @@ pub struct Ring {
     pub encoder_pid: Arc<AtomicU32>,
     pub frames_written: Arc<AtomicU64>,
     pub gpu_upload: Arc<AtomicBool>,
+    pub flash_pending: Arc<AtomicBool>,
     encoder_process: EncoderProcess,
 }
 
@@ -95,6 +96,7 @@ impl Ring {
             encoder_pid: Arc::new(AtomicU32::new(0)),
             frames_written: Arc::new(AtomicU64::new(0)),
             gpu_upload: Arc::new(AtomicBool::new(false)),
+            flash_pending: Arc::new(AtomicBool::new(true)),
             encoder_process: Arc::new(Mutex::new(None)),
         })
     }
@@ -768,7 +770,11 @@ fn record(
     ring.encoder_pid.store(child.id(), Ordering::Relaxed);
     let epoch = Instant::now();
     *ring.epoch.lock().unwrap() = Some(epoch);
-    crate::flash::start(source.clone(), stop.clone());
+    // Recovery replaces the encoder/ring, but shares this source's one-shot
+    // indicator until the user disables and enables recording again.
+    if ring.flash_pending.swap(false, Ordering::Relaxed) {
+        crate::flash::start(source.clone(), stop.clone());
+    }
     let mut written = 0_u64;
     let outcome = (|| -> Result<()> {
         while !stop.load(Ordering::Relaxed) {

@@ -122,6 +122,11 @@ pub fn clip_recovery_test() -> Result<()> {
         .find(|s| s.source.id == ids[0])
         .unwrap();
     let epoch = original.ring.epoch.lock().unwrap().unwrap();
+    let flash_pending = original.ring.flash_pending.clone();
+    anyhow::ensure!(
+        !flash_pending.load(Ordering::Relaxed),
+        "Recording did not consume its initial indicator"
+    );
     let untouched = session
         .sources
         .iter()
@@ -149,10 +154,25 @@ pub fn clip_recovery_test() -> Result<()> {
         .unwrap();
     let epoch = current.ring.epoch.lock().unwrap().unwrap();
     anyhow::ensure!(
+        Arc::ptr_eq(&flash_pending, &current.ring.flash_pending)
+            && !current.ring.flash_pending.load(Ordering::Relaxed),
+        "Capture recovery rearmed the recording flash"
+    );
+    anyhow::ensure!(
         current.ring.terminate_encoder(),
         "Could not inject the encoder failure"
     );
     wait_ready(&mut session, Some(epoch))?;
+    let recovered = session
+        .sources
+        .iter()
+        .find(|s| s.source.id == ids[0])
+        .unwrap();
+    anyhow::ensure!(
+        Arc::ptr_eq(&flash_pending, &recovered.ring.flash_pending)
+            && !recovered.ring.flash_pending.load(Ordering::Relaxed),
+        "Encoder recovery rearmed the recording flash"
+    );
     let clip = session.snapshot(&ids[0])?;
     anyhow::ensure!(
         clip.duration >= 2. && !clip.video_tracks().is_empty(),
@@ -183,9 +203,32 @@ pub fn clip_recovery_test() -> Result<()> {
             && audio_stream_count(&session.ffmpeg, &outputs[0].0)? == 0,
         "Absent game audio/microphone blocked the monitor group clip"
     );
+    let available = session
+        .sources
+        .iter()
+        .map(|s| s.source.clone())
+        .collect::<Vec<_>>();
+    session.sync_sources(
+        &available,
+        &ids[1..],
+        session.settings.clone(),
+        report.clone(),
+    )?;
+    session.sync_sources(&available, &ids, session.settings.clone(), report.clone())?;
+    wait_ready(&mut session, None)?;
+    let reenabled = session
+        .sources
+        .iter()
+        .find(|s| s.source.id == ids[0])
+        .unwrap();
+    anyhow::ensure!(
+        !Arc::ptr_eq(&flash_pending, &reenabled.ring.flash_pending)
+            && !reenabled.ring.flash_pending.load(Ordering::Relaxed),
+        "Re-enabling rec did not get a fresh one-shot indicator"
+    );
     fs::write(
         root.join("PASS.txt"),
-        "PASS\nMonitor-only replay without an application selected\nStopped display capture automatically reconnected\nTerminated encoder automatically recovered\nUnaffected monitor feed/epoch preserved\nGroup monitor MP4 saved with absent game audio and disconnected mic\nMissing audio inputs reported without blocking video\n",
+        "PASS\nMonitor-only replay without an application selected\nStopped display capture automatically reconnected\nTerminated encoder automatically recovered\nCapture/encoder recovery does not rearm the recording flash\nRe-enabling rec gets one fresh indicator\nUnaffected monitor feed/epoch preserved\nGroup monitor MP4 saved with absent game audio and disconnected mic\nMissing audio inputs reported without blocking video\n",
     )?;
     println!("PASS: {}", root.display());
     Ok(())

@@ -4,7 +4,7 @@ A native Rust Windows replay recorder with a black-and-white, pixel-font interfa
 
 ## Run
 
-Open `dist/Noclip-0.6.1/Noclip.exe`. Quit older running copies from the tray menu first so they release the clip hotkey and any older capture outlines. Friends can extract the ZIP and run the app without installing Rust. Keep the bundled video tools and runtime files beside the executable.
+Open `dist/Noclip-0.6.2/Noclip.exe`. Quit older running copies from the tray menu first so they release the clip hotkey and any older capture outlines. Friends can extract the ZIP and run the app without installing Rust. Keep the bundled video tools and runtime files beside the executable.
 
 Requires 64-bit Windows 11 for the supported configuration, current graphics drivers, and an available encoder. Application audio uses Windows process-loopback capture (build 20348+). Hardware recording supports NVIDIA NVENC, AMD AMF, and Intel Quick Sync, with an explicit CPU option and automatic CPU fallback when no hardware encoder passes the startup probe.
 
@@ -38,7 +38,7 @@ Groups default to original video quality without video re-encoding; these files 
 
 Monitor-only clipping does not require selecting an application. The regular clip action uses the configured source when ready, then falls back to a recorded monitor if the selected app is unavailable. Group video choices stay exact. Stopped captures reconnect automatically, and stalled encoder processes are recovered without restarting healthy sources. Source rows show recording, warming, or reconnecting status. Local diagnostics are written to `%LOCALAPPDATA%/Noclip/data/logs/noclip.log`; these logs are not included in downloads or uploaded automatically.
 
-Previews and recordings use borderless capture. Each screen or application flashes a thin white border for one second when its recording starts, then the border disappears. The flash follows a moving window, does not take focus or intercept clicks, and is excluded from captured footage. Previewing alone does not flash. Windows' borderless-capture permission must be allowed; Noclip requests it through the Windows capture API.
+Previews and recordings use borderless capture. Each screen or application flashes a thin white border once for one second when recording is enabled, then the border disappears. Automatic capture/encoder reconnects do not repeat it; turning rec off and on allows one fresh flash. The flash follows a moving window, does not take focus or intercept clicks, and is excluded from captured footage. Previewing alone does not flash. Windows' borderless-capture permission must be allowed; Noclip requests it through the Windows capture API.
 
 1. Click an application's name on the left to show its live preview. Check **rec** to include that window in recording. Expand **displays** to choose a screen, or use **capture all displays**. Previewing alone does not record anything.
 2. Choose **use as default** beneath the selected application to make it the hotkey's default source. Previewing another application or editing a clip does not change that default.
@@ -93,7 +93,7 @@ cargo run
 cargo test
 cargo clippy --all-targets -- -D warnings
 cargo build --release
-./scripts/package.ps1 -BundleName Noclip-0.6.1
+./scripts/package.ps1 -BundleName Noclip-0.6.2
 ```
 
 Additional end-to-end checks:

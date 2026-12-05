@@ -129,6 +129,7 @@ pub struct Session {
     progress: HashMap<String, (u64, Instant)>,
     retries: HashMap<String, (u32, Instant)>,
     restarting: std::collections::HashSet<String>,
+    flash_pending: HashMap<String, Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl Session {
@@ -218,6 +219,10 @@ impl Session {
             });
         }
         let mut session = Self {
+            flash_pending: video
+                .iter()
+                .map(|s| (s.source.id.clone(), s.ring.flash_pending.clone()))
+                .collect(),
             sources: video,
             audio: tracks,
             settings,
@@ -243,6 +248,7 @@ impl Session {
     ) -> Result<()> {
         self.available = sources.to_vec();
         self.selected = selected.to_vec();
+        self.flash_pending.retain(|id, _| selected.contains(id));
         self.settings = settings;
         let desired: Vec<_> = sources
             .iter()
@@ -286,7 +292,7 @@ impl Session {
                     && (1..=200).contains(&profile.bitrate_mbps),
                 "Source quality settings are outside the supported range"
             );
-            let ring = Ring::new(
+            let mut ring = Ring::new(
                 self.directory.join(format!(
                     "{}-{}",
                     safe_name(&source.id),
@@ -298,6 +304,11 @@ impl Session {
                 self.settings.replay_seconds,
             )?;
             let mut capture_settings = self.settings.clone();
+            ring.flash_pending = self
+                .flash_pending
+                .entry(source.id.clone())
+                .or_insert_with(|| ring.flash_pending.clone())
+                .clone();
             capture_settings.fps = profile.fps;
             capture_settings.height = profile.height;
             capture_settings.bitrate_mbps = profile.bitrate_mbps;
