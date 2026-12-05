@@ -1,0 +1,67 @@
+# Noclip
+
+A native Rust replay recorder and clip editor for Windows, with a black-and-white pixel interface.
+
+## Download for Windows
+
+### [Download Noclip — Windows x64 ZIP](https://github.com/roryekay/noclip/releases/latest/download/Noclip-Windows-x64.zip)
+
+[All releases](https://github.com/roryekay/noclip/releases) · [Full user guide](docs/USER_GUIDE.md) · [Report a bug](https://github.com/roryekay/noclip/issues/new/choose)
+
+1. Download the **Windows ZIP** above and **extract all files**. GitHub's “Source code” ZIP is for developers.
+2. Open **Noclip.exe** in the extracted folder. Keep FFmpeg, FFprobe, and the runtime DLLs beside it. No Rust installation is needed.
+3. Select the displays/apps and audio/mics to record, then click **start recording**.
+4. Press **Ctrl+Shift+F8** to save a replay, or set your own shortcut. Quit older copies from the tray before upgrading.
+
+Supported configuration: **64-bit Windows 11**, current graphics drivers, and an available video encoder. NVIDIA, AMD, and Intel hardware encoders are supported; a CPU fallback is available. This is an early release, so compatibility and performance can vary.
+
+## What it does
+
+- Record selected displays and application windows into a rolling replay buffer.
+- Keep application audio and multiple microphones as independent tracks.
+- Create named **groups** by dragging source handles into them; give each group its own hotkey.
+- Save a separate, ready-to-share MP4 for each screen/app in a group, with only that group's selected audio and mics. The editor stays closed.
+- Set an optional MB limit per exported file, then drag the finished clip directly into Discord or another app.
+- Trim clips in a separate editor, choose a screen and audio tracks, and export original, portrait, or square video.
+- Automatically record newly opened apps and remember each app's recording, audio, mute, and quality choices.
+- Optionally launch in the tray with Windows and start recording automatically.
+
+![Noclip recorder and source groups](docs/images/recorder.png)
+
+## Clip groups
+
+Expand **groups → + new group**. Drag the **::** handles beside displays, apps, application audio, and microphone inputs into the group, or use **+ add source**. Give it a name and click its key button to set a shortcut.
+
+The shortcut saves **one video per selected screen/app**, mixes only the chosen audio/mics into each file, and opens the share window. Choose the file from the dropdown and drag its tile into another app. Groups default to original video quality; enable **limit each file's size** for automatic compression.
+
+![Ready-to-share group clips](docs/images/sharing.png)
+
+See the [user guide](docs/USER_GUIDE.md) for recording settings, app preferences, the editor, startup, storage, and troubleshooting.
+
+## Build from source
+
+Install stable Rust with the MSVC toolchain and Visual Studio C++ build tools. Put `ffmpeg.exe` and `ffprobe.exe` on PATH or choose FFmpeg in Settings.
+
+```powershell
+cargo build --release --locked
+cargo test --locked
+cargo clippy --all-targets --locked -- -D warnings
+```
+
+To make the portable Windows ZIP using a local FFmpeg distribution:
+
+```powershell
+./scripts/package.ps1 -FfmpegDirectory C:\ffmpeg\bin -BundleName Noclip-0.6.0
+```
+
+The [user guide](docs/USER_GUIDE.md#develop) documents native capture, microphone, editor, group, and tray regression checks. These require an interactive Windows desktop and suitable capture/audio devices.
+
+## Storage and compatibility
+
+Clips default to **Videos/Noclip**. Settings live in **%APPDATA%/Noclip/config/settings.json**. Original source recordings remain in the clip library when you edit or export them.
+
+Each armed video source uses an independent encoder. Hardware, source count, and other system load affect performance. Protected content may be black, minimized source windows can freeze, and some exclusive-fullscreen games need display capture or borderless mode. Application audio is separated by process tree, rather than by browser tab.
+
+## Licenses
+
+Noclip's code is [MIT-licensed](LICENSE). The portable release includes external FFmpeg tools and third-party runtime/font components with their own licenses. Retain the included notices; see [THIRD_PARTY.md](THIRD_PARTY.md) for build identity and corresponding-source information.
