@@ -11,6 +11,7 @@ mod file_drag;
 mod flash;
 mod gpu_capture;
 mod hotkey;
+mod library;
 mod media;
 mod model;
 mod notification;
@@ -25,6 +26,9 @@ mod validation;
 
 fn main() -> anyhow::Result<()> {
     let arguments: Vec<String> = std::env::args().collect();
+    if arguments.iter().any(|a| a == "--replay-duration-test") {
+        return validation::replay_duration_test();
+    }
     if arguments.iter().any(|a| a == "--notification-test") {
         return notification::validate();
     }
@@ -57,7 +61,10 @@ fn main() -> anyhow::Result<()> {
         );
     }
     if let Some(index) = arguments.iter().position(|arg| {
-        arg == "--dashboard-ui-test" || arg == "--bindings-ui-test" || arg == "--groups-ui-test"
+        arg == "--dashboard-ui-test"
+            || arg == "--bindings-ui-test"
+            || arg == "--groups-ui-test"
+            || arg == "--sources-ui-test"
     }) {
         return ui::render_test(
             arguments

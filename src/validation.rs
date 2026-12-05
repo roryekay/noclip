@@ -69,6 +69,100 @@ pub fn display_test() -> Result<()> {
     Ok(())
 }
 
+pub fn replay_duration_test() -> Result<()> {
+    use std::sync::atomic::Ordering;
+    let root = test_root("replay-duration")?;
+    let source = crate::capture::enumerate()?
+        .into_iter()
+        .find(|s| matches!(s.kind, crate::model::SourceKind::Monitor { .. }))
+        .context("No monitor")?;
+    let settings = Settings {
+        output_dir: root.clone(),
+        fps: 60,
+        height: 240,
+        bitrate_mbps: 2,
+        replay_seconds: 60,
+        auto_record_new_apps: false,
+        ..Default::default()
+    };
+    let (session, _) = Session::start(
+        vec![source.clone()],
+        vec![source.id.clone()],
+        settings,
+        Arc::new(|s| eprintln!("{s}")),
+    )?;
+    let began = std::time::Instant::now();
+    while session.sources[0].ring.epoch.lock().unwrap().is_none() {
+        anyhow::ensure!(
+            began.elapsed() < Duration::from_secs(15),
+            "Encoder never started"
+        );
+        thread::sleep(Duration::from_millis(30));
+    }
+    let epoch = session.sources[0].ring.epoch.lock().unwrap().unwrap();
+    let error = session
+        .snapshot(&source.id)
+        .expect_err("Warm-up must not silently save a short clip");
+    anyhow::ensure!(
+        error.to_string().contains("Buffer warming"),
+        "Unexpected warm-up error: {error}"
+    );
+    println!(
+        "Warm-up correctly rejects short replays; recording 60 seconds with a deliberate 3-second capture stall..."
+    );
+    while epoch.elapsed() < Duration::from_secs(64) {
+        anyhow::ensure!(
+            session.sources[0]._worker.is_running(),
+            "Recorder restarted/stopped under temporary load"
+        );
+        thread::sleep(Duration::from_millis(200));
+    }
+    anyhow::ensure!(
+        *session.sources[0].ring.epoch.lock().unwrap() == Some(epoch),
+        "Temporary stall reset replay history"
+    );
+    let clip = session.snapshot(&source.id)?;
+    let video = &clip.video_tracks()[0];
+    let actual = media::duration(&session.ffmpeg, &video.file)?;
+    anyhow::ensure!(
+        (clip.duration - 60.).abs() < 0.001 && (actual - video.offset - 60.).abs() < 0.15,
+        "Replay shortened: timeline {}, media {}, offset {}",
+        clip.duration,
+        actual,
+        video.offset
+    );
+    anyhow::ensure!(
+        session.sources[0]
+            .ring
+            .frames_written
+            .load(Ordering::Relaxed)
+            > 3000,
+        "Insufficient capture frames"
+    );
+    let shared = media::save_replay(
+        &session.ffmpeg,
+        &clip,
+        0,
+        &[],
+        false,
+        &root.join("shared-60-seconds.mp4"),
+    )?;
+    let shared_seconds = media::duration(&session.ffmpeg, &shared)?;
+    anyhow::ensure!(
+        (shared_seconds - 60.).abs() < 0.15,
+        "Shared replay has the wrong duration: {shared_seconds}"
+    );
+    fs::write(
+        root.join("PASS.txt"),
+        format!(
+            "PASS\n60-second replay after a 3-second stall; encoder and history preserved\nShort warm-up replay rejected\nTimeline {}s / media {}s / offset {}s\n",
+            clip.duration, actual, video.offset
+        ),
+    )?;
+    println!("PASS: {}", root.display());
+    Ok(())
+}
+
 pub fn clip_recovery_test() -> Result<()> {
     use crate::capture;
     use std::sync::atomic::Ordering;
@@ -102,7 +196,7 @@ pub fn clip_recovery_test() -> Result<()> {
             if session.sources.iter().any(|s| {
                 s.source.id == ids[0]
                     && s._worker.is_running()
-                    && s.ring.frames_written.load(Ordering::Relaxed) >= 90
+                    && s.ring.frames_written.load(Ordering::Relaxed) >= 330
                     && old_epoch
                         .is_none_or(|old| s.ring.epoch.lock().unwrap().is_some_and(|now| now > old))
             }) {
@@ -877,7 +971,10 @@ pub fn capture_test() -> Result<()> {
                 let source_hashes = packet_hashes(&session.ffmpeg, &grouped.videos[index].file)?;
                 let output_hashes = packet_hashes(&session.ffmpeg, path)?;
                 anyhow::ensure!(
-                    !output_hashes.is_empty() && source_hashes.starts_with(&output_hashes),
+                    !output_hashes.is_empty()
+                        && source_hashes
+                            .windows(output_hashes.len())
+                            .any(|packets| packets == output_hashes.as_slice()),
                     "Original-quality group output re-encoded video packets"
                 );
             }

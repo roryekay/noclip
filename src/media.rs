@@ -182,7 +182,13 @@ pub fn gpu_upload_supported(ffmpeg: &Path, encoder: &str, width: u32, height: u3
     supported
 }
 
-pub fn concat(ffmpeg: &Path, files: &[PathBuf], output: &Path, seconds: f64) -> Result<()> {
+pub fn concat_timed(
+    ffmpeg: &Path,
+    files: &[PathBuf],
+    durations: &[f64],
+    output: &Path,
+    seconds: f64,
+) -> Result<()> {
     anyhow::ensure!(
         !files.is_empty(),
         "No completed video segments yet; wait a few seconds."
@@ -190,12 +196,18 @@ pub fn concat(ffmpeg: &Path, files: &[PathBuf], output: &Path, seconds: f64) -> 
     let list = output.with_extension("concat.txt");
     let body = files
         .iter()
-        .map(|p| {
+        .enumerate()
+        .map(|(index, p)| {
             format!(
-                "file '{}'\n",
+                "file '{}'\n{}",
                 p.to_string_lossy()
                     .replace('\\', "/")
-                    .replace('\'', "'\\''")
+                    .replace('\'', "'\\''"),
+                durations
+                    .get(index)
+                    .map_or(String::new(), |duration| format!(
+                        "duration {duration:.9}\n"
+                    ))
             )
         })
         .collect::<String>();
@@ -617,6 +629,28 @@ pub fn save_original(
     separate: bool,
     output: &Path,
 ) -> Result<PathBuf> {
+    save_recording(ffmpeg, clip, video_index, gains, separate, output, false)
+}
+pub fn save_replay(
+    ffmpeg: &Path,
+    clip: &Clip,
+    video_index: usize,
+    gains: &[f32],
+    separate: bool,
+    output: &Path,
+) -> Result<PathBuf> {
+    save_recording(ffmpeg, clip, video_index, gains, separate, output, true)
+}
+#[allow(clippy::too_many_arguments)]
+fn save_recording(
+    ffmpeg: &Path,
+    clip: &Clip,
+    video_index: usize,
+    gains: &[f32],
+    separate: bool,
+    output: &Path,
+    aligned: bool,
+) -> Result<PathBuf> {
     let video = clip.video_track(video_index)?;
     anyhow::ensure!(
         !output.exists(),
@@ -639,8 +673,11 @@ pub fn save_original(
         .filter(|(i, _)| gains.get(*i).copied().unwrap_or(1.) > 0.)
         .collect();
     let mut cmd = command(ffmpeg);
-    cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
-        .arg(&video.file);
+    cmd.args(["-y", "-hide_banner", "-loglevel", "error"]);
+    if aligned {
+        cmd.args(["-ss", &video.offset.to_string()]);
+    }
+    cmd.arg("-i").arg(&video.file);
     for (_, track) in &selected {
         cmd.arg("-i").arg(&track.file);
     }
@@ -650,9 +687,19 @@ pub fn save_original(
         "-c:v",
         "copy",
         "-t",
-        &(video.offset + clip.duration).to_string(),
+        &((if aligned { 0. } else { video.offset }) + clip.duration).to_string(),
     ]);
-    map_audio(&mut cmd, &selected, gains, separate, video.offset, "192k");
+    map_audio(
+        &mut cmd,
+        &selected,
+        gains,
+        separate,
+        if aligned { 0. } else { video.offset },
+        "192k",
+    );
+    if aligned {
+        cmd.args(["-avoid_negative_ts", "disabled"]);
+    }
     cmd.args(["-movflags", "+faststart"]).arg(&temporary);
     if let Err(e) = run(&mut cmd) {
         let _ = fs::remove_file(&temporary);

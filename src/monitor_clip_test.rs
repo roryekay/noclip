@@ -37,6 +37,7 @@ pub fn run() -> Result<()> {
                 fps: 30,
                 height: 480,
                 bitrate_mbps: 4,
+                replay_seconds: 10,
                 armed_apps: vec![monitor.app.clone()],
                 ..Default::default()
             };
@@ -134,7 +135,7 @@ impl eframe::App for TestApp {
         }
         if self
             .ready
-            .is_some_and(|t| t.elapsed() >= Duration::from_secs(3))
+            .is_some_and(|t| t.elapsed() >= Duration::from_secs(11))
             && !self.app.busy
         {
             match self.stage {

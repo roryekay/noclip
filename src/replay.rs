@@ -1,6 +1,6 @@
 use crate::{
     audio,
-    capture::{Ring, SEGMENT_SECONDS},
+    capture::{Ring, SEGMENT_SECONDS, VideoSegment},
     engine::{RecordedSource, Session},
     media,
     model::{AudioTrack, Clip, ClipTracks, VideoTrack, recording_name},
@@ -8,7 +8,7 @@ use crate::{
 use anyhow::{Context, Result};
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::Path,
     thread,
     time::{Duration, Instant},
 };
@@ -23,7 +23,7 @@ fn freeze_file(source: &Path, destination: &Path) -> Result<()> {
 struct Plan<'a> {
     source: &'a RecordedSource,
     epoch: Instant,
-    files: Vec<(u64, PathBuf)>,
+    files: Vec<VideoSegment>,
 }
 
 /// Save every available armed video against one common project clock.
@@ -105,30 +105,27 @@ fn snapshot_sources(
         .context("That source is not being recorded")?;
     let primary_epoch =
         (*primary.ring.epoch.lock().unwrap()).context("Waiting for the first captured frame")?;
+    let requested_seconds = selection.map_or(session.settings.replay_seconds, |s| {
+        if s.seconds == 0 {
+            session.settings.replay_seconds
+        } else {
+            s.seconds.min(session.settings.replay_seconds)
+        }
+    });
+    let start = triggered
+        .checked_sub(Duration::from_secs(requested_seconds as u64))
+        .unwrap_or(primary_epoch);
+    let available = triggered
+        .saturating_duration_since(primary_epoch)
+        .as_secs_f64();
     anyhow::ensure!(
-        triggered
-            .saturating_duration_since(primary_epoch)
-            .as_secs_f64()
-            >= 2.,
-        "Buffer warming up. Wait a few seconds before clipping."
+        primary_epoch <= start,
+        "Buffer warming up: {:.0}/{} seconds for {}. Wait for the full replay; no short clip was saved.",
+        available,
+        requested_seconds,
+        primary.source.app
     );
     let mut ordered = vec![primary];
-    let requested_start = triggered
-        .checked_sub(Duration::from_secs(
-            selection.map_or(session.settings.replay_seconds, |s| {
-                s.seconds.clamp(1, session.settings.replay_seconds)
-            }) as u64,
-        ))
-        .unwrap_or(primary_epoch)
-        .max(primary_epoch);
-    let primary_start = primary
-        .ring
-        .files()
-        .first()
-        .map_or(requested_start, |(seq, _)| {
-            requested_start
-                .max(primary_epoch + Duration::from_secs_f64(*seq as f64 * SEGMENT_SECONDS))
-        });
     if selection.is_none() {
         ordered.extend(session.sources.iter().filter(|s| s.source.id != source_id));
     } else if let Some(ids) = subset {
@@ -146,26 +143,36 @@ fn snapshot_sources(
         if source._worker.is_finished() || epoch >= triggered {
             continue;
         }
-        // A newly attached source must not shorten the primary source's saved
-        // replay. It can still be clipped directly while its buffer warms up.
-        if subset.is_none()
-            && source.source.id != source_id
-            && source.ring.files().first().is_none_or(|(seq, _)| {
-                epoch + Duration::from_secs_f64(*seq as f64 * SEGMENT_SECONDS)
-                    > primary_start + Duration::from_secs_f64(SEGMENT_SECONDS)
-            })
-        {
+        // Optional newer sources cannot shorten an established replay.
+        let oldest = source
+            .ring
+            .video_segments()
+            .first()
+            .map(|s| epoch + Duration::from_secs_f64(s.start));
+        let covers_start = oldest.is_some_and(|oldest| oldest <= start + Duration::from_millis(50));
+        if !covers_start {
+            if source.source.id == source_id || subset.is_some() {
+                let available = oldest.map_or(0., |oldest| {
+                    triggered.saturating_duration_since(oldest).as_secs_f64()
+                });
+                anyhow::bail!(
+                    "Buffer warming up: {:.0}/{} seconds for {}. No short clip was saved.",
+                    available,
+                    requested_seconds,
+                    source.source.app
+                );
+            }
             continue;
         }
-        let trigger_segment =
-            (triggered.duration_since(epoch).as_secs_f64() / SEGMENT_SECONDS).floor() as u64;
         let complete = loop {
-            let mut files = source.ring.files();
-            files.pop();
-            if files.last().is_some_and(|(seq, _)| *seq >= trigger_segment) {
+            let files = source.ring.video_segments();
+            if files
+                .last()
+                .is_some_and(|s| epoch + Duration::from_secs_f64(s.end) >= triggered)
+            {
                 break Some(files);
             }
-            if source._worker.is_finished() || triggered.elapsed() > Duration::from_secs(8) {
+            if !source._worker.is_running() || triggered.elapsed() > Duration::from_secs(8) {
                 break None;
             }
             thread::sleep(Duration::from_millis(30));
@@ -192,23 +199,7 @@ fn snapshot_sources(
         subset.is_none_or(|ids| plans.len() == ids.len()),
         "A group source has not finished its replay segment yet. Wait a moment before clipping again."
     );
-    let mut start = triggered
-        .checked_sub(Duration::from_secs(
-            selection.map_or(session.settings.replay_seconds, |s| {
-                s.seconds.clamp(1, session.settings.replay_seconds)
-            }) as u64,
-        ))
-        .unwrap_or(primary_epoch);
-    for plan in &plans {
-        let first = plan
-            .files
-            .first()
-            .context("No completed replay segments")?
-            .0;
-        start = start.max(plan.epoch + Duration::from_secs_f64(first as f64 * SEGMENT_SECONDS));
-    }
-    let seconds = triggered.saturating_duration_since(start).as_secs_f64();
-    anyhow::ensure!(seconds > 0.05, "No shared recording time is available yet");
+    let seconds = requested_seconds as f64;
     let name = recording_name(&primary.source, &created);
     let id = format!("{}-{:03}", name, created.timestamp_subsec_millis());
     let directory = session.settings.output_dir.join("Clips").join(&id);
@@ -218,36 +209,41 @@ fn snapshot_sources(
     let mut frozen_videos = Vec::new();
     for (index, plan) in plans.iter().enumerate() {
         let _guard = plan.source.ring.io.lock().unwrap();
-        let first_needed =
-            (start.duration_since(plan.epoch).as_secs_f64() / SEGMENT_SECONDS).floor() as u64;
-        let last_needed =
-            (triggered.duration_since(plan.epoch).as_secs_f64() / SEGMENT_SECONDS).floor() as u64;
+        let relative_start = start.duration_since(plan.epoch).as_secs_f64();
+        let relative_end = triggered.duration_since(plan.epoch).as_secs_f64();
+        let segments: Vec<_> = plan
+            .files
+            .iter()
+            .filter(|s| s.end > relative_start && s.start <= relative_end)
+            .collect();
+        let first = segments.first().context("Replay segments were not ready")?;
+        anyhow::ensure!(
+            first.start <= relative_start + 0.05 && segments.last().unwrap().end >= relative_end,
+            "The full replay is not available; no short clip was saved"
+        );
         let parts_dir = work.join(format!("video-{index:02}"));
         fs::create_dir_all(&parts_dir)?;
         let mut parts = Vec::new();
-        for (seq, file) in plan
-            .source
-            .ring
-            .files()
-            .into_iter()
-            .filter(|(seq, _)| *seq >= first_needed && *seq <= last_needed)
-        {
-            anyhow::ensure!(
-                seq == first_needed + parts.len() as u64,
-                "Replay has a missing video segment"
-            );
-            let destination = parts_dir.join(format!("part-{seq:08}.ts"));
-            freeze_file(&file, &destination)?;
+        let mut durations = Vec::new();
+        for (part, segment) in segments.iter().enumerate() {
+            if part > 0 {
+                anyhow::ensure!(
+                    segment.sequence == segments[part - 1].sequence + 1,
+                    "Replay has a missing video segment"
+                );
+            }
+            let destination = parts_dir.join(format!("part-{:08}.ts", segment.sequence));
+            freeze_file(&segment.path, &destination)?;
             parts.push(destination);
+            durations.push(
+                segments
+                    .get(part + 1)
+                    .map_or(segment.end, |next| next.start)
+                    - segment.start,
+            );
         }
-        anyhow::ensure!(
-            parts.len() as u64 == last_needed - first_needed + 1,
-            "A video segment was not ready"
-        );
-        let file_start =
-            plan.epoch + Duration::from_secs_f64(first_needed as f64 * SEGMENT_SECONDS);
-        let offset = start.duration_since(file_start).as_secs_f64();
-        frozen_videos.push((parts_dir, parts, offset));
+        let offset = (relative_start - first.start).max(0.);
+        frozen_videos.push((parts_dir, parts, durations, offset));
     }
     // Freeze closed audio files before remuxing video, so rolling cleanup cannot remove them.
     let mut frozen_audio = Vec::new();
@@ -286,7 +282,9 @@ fn snapshot_sources(
         frozen_audio.push((track.name.clone(), frozen));
     }
     let mut videos = Vec::new();
-    for (index, (plan, (parts_dir, parts, offset))) in plans.iter().zip(frozen_videos).enumerate() {
+    for (index, (plan, (parts_dir, parts, durations, offset))) in
+        plans.iter().zip(frozen_videos).enumerate()
+    {
         let destination = if index == 0 {
             directory.clone()
         } else {
@@ -297,7 +295,13 @@ fn snapshot_sources(
             "{}.mp4",
             recording_name(&plan.source.source, &created)
         ));
-        media::concat(&session.ffmpeg, &parts, &video, seconds + offset)?;
+        media::concat_timed(
+            &session.ffmpeg,
+            &parts,
+            &durations,
+            &video,
+            seconds + offset,
+        )?;
         let thumbnail = destination.join("thumbnail.jpg");
         media::thumbnail(&session.ffmpeg, &video, offset, &thumbnail)?;
         let duration = media::duration(&session.ffmpeg, &video).unwrap_or(seconds + offset);

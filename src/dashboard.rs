@@ -26,10 +26,14 @@ pub use tray_test::run as tray_test;
 #[path = "auto_apps_test.rs"]
 mod auto_apps_test;
 pub use auto_apps_test::run as auto_apps_test;
+#[path = "clips_ui.rs"]
+mod clips_ui;
 #[path = "group_ui.rs"]
 mod group_ui;
 #[path = "monitor_clip_test.rs"]
 mod monitor_clip_test;
+#[path = "sources_ui.rs"]
+mod sources_ui;
 pub use monitor_clip_test::run as monitor_clip_test;
 
 /// Only one pending frame and one converted frame; scaling never blocks mouse input.
@@ -103,6 +107,8 @@ pub struct NoclipApp {
     clips_open: bool,
     source_options: Option<String>,
     search: String,
+    source_picker: Option<u8>,
+    delete_rx: Option<crossbeam_channel::Receiver<Result<String, String>>>,
     recording: bool,
     transitioning: bool,
     busy: bool,
@@ -200,6 +206,8 @@ impl NoclipApp {
             clips_open: false,
             source_options: None,
             search: String::new(),
+            source_picker: None,
+            delete_rx: None,
             recording: false,
             transitioning: false,
             busy: false,
@@ -414,6 +422,7 @@ impl NoclipApp {
                         .microphone_names
                         .insert(mic.id.clone(), mic.name.clone());
                 }
+                let changed_choices = self.initialize_added_sources() || changed_choices;
                 for s in &self.sources {
                     if (first || !previous.contains(&s.id))
                         && !matches!(s.kind, SourceKind::Audio { .. })
@@ -428,6 +437,8 @@ impl NoclipApp {
                 if first {
                     self.arm_binding_sources();
                 }
+                let allowed = self.added_video_ids();
+                self.selected.retain(|id| allowed.contains(id));
                 if !self.sources.iter().any(|s| s.id == self.default_id) {
                     self.default_id = self
                         .sources
@@ -688,6 +699,7 @@ impl NoclipApp {
         } else {
             self.arm_binding_sources();
             if self.selected.is_empty()
+                && self.added_video_ids().contains(&self.live_id)
                 && self.sources.iter().any(|s| {
                     s.id == self.live_id
                         && (matches!(s.kind, SourceKind::Monitor { .. })
@@ -1017,228 +1029,7 @@ impl NoclipApp {
                 .inner_margin(12.)
                 .show(ui, |ui| self.settings_controls(ui));
         }
-        let locked = self.transitioning;
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(
-                    self.inventory_rx.is_none(),
-                    egui::Button::new("refresh sources"),
-                )
-                .clicked()
-            {
-                self.refresh();
-            }
-            if self.inventory_rx.is_some() {
-                ui.spinner();
-            }
-        });
-        ui.add_enabled_ui(!locked, |ui| {
-            if ui
-                .checkbox(
-                    &mut self.settings.capture_all_displays,
-                    "capture all displays",
-                )
-                .changed()
-            {
-                if !self.settings.capture_all_displays {
-                    for s in &self.sources {
-                        if matches!(s.kind, SourceKind::Monitor { .. }) {
-                            self.selected.remove(&s.id);
-                        }
-                    }
-                }
-                self.apply_all_options();
-                self.persist();
-                self.sync_recording_sources();
-            }
-            if ui
-                .checkbox(
-                    &mut self.settings.capture_all_audio,
-                    "capture all application audio",
-                )
-                .changed()
-            {
-                if !self.settings.capture_all_audio {
-                    self.settings.audio_apps.clear();
-                }
-                self.apply_all_options();
-                for source in &self.sources {
-                    if !matches!(source.kind, SourceKind::Monitor { .. }) {
-                        self.settings.remember_app(&source.app, None);
-                    }
-                }
-                self.persist();
-                self.sync_recording_sources();
-            }
-        });
-        ui.separator();
-        self.groups_ui(ui);
-        ui.separator();
-        ui.heading("microphone inputs");
-        ui.small(
-            "Select several inputs to keep separate tracks. Mic switches apply while recording.",
-        );
-        if ui
-            .add_enabled(
-                !self.transitioning,
-                egui::Checkbox::new(
-                    &mut self.settings.capture_all_mics,
-                    "record all microphone inputs",
-                ),
-            )
-            .changed()
-        {
-            self.settings.microphones = if self.settings.capture_all_mics {
-                self.microphones.iter().map(|m| m.id.clone()).collect()
-            } else {
-                vec![]
-            };
-            self.update_microphones();
-        }
-        let microphones = self.microphones.clone();
-        if microphones.is_empty() {
-            ui.small(
-                "No active inputs found. Connect or enable a microphone, then refresh sources.",
-            );
-        }
-        for mic in &microphones {
-            outlined().inner_margin(6.).show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    group_ui::drag_handle(
-                        ui,
-                        GroupSource::Microphone {
-                            id: mic.id.clone(),
-                            name: mic.name.clone(),
-                        },
-                    );
-                    ui.add(egui::Label::new(RichText::new(&mic.name).size(13.)).wrap());
-                });
-                ui.horizontal(|ui| {
-                    let mut armed = self.settings.capture_all_mics
-                        || self.settings.microphones.contains(&mic.id);
-                    if ui
-                        .add_enabled(!self.transitioning, egui::Checkbox::new(&mut armed, "rec"))
-                        .changed()
-                    {
-                        toggle(&mut self.settings.microphones, &mic.id, armed);
-                        self.settings.capture_all_mics = false;
-                        self.update_microphones();
-                    }
-                    if mic.is_default {
-                        ui.small("Windows default");
-                    }
-                    if let Some(status) = self.microphone_status.get(&mic.id) {
-                        ui.small(if status.live {
-                            "live"
-                        } else {
-                            "waiting / unavailable"
-                        });
-                    }
-                });
-                if let Some(status) = self.microphone_status.get(&mic.id) {
-                    ui.add(
-                        egui::ProgressBar::new(status.level.sqrt().clamp(0., 1.))
-                            .desired_height(6.)
-                            .fill(WHITE),
-                    );
-                }
-            });
-        }
-        let unavailable: Vec<_> = self
-            .settings
-            .microphones
-            .iter()
-            .filter(|id| !microphones.iter().any(|m| &m.id == *id))
-            .cloned()
-            .collect();
-        for id in unavailable {
-            let name = self
-                .settings
-                .microphone_names
-                .get(&id)
-                .cloned()
-                .unwrap_or_else(|| id.clone());
-            ui.add(egui::Label::new(format!("{name} / disconnected")).wrap());
-            if ui.small_button("remove unavailable input").clicked() {
-                self.settings.microphones.retain(|i| i != &id);
-                self.update_microphones();
-            }
-        }
-        ui.separator();
-        ui.heading("displays");
-        let displays: Vec<_> = self
-            .sources
-            .iter()
-            .filter(|s| matches!(s.kind, SourceKind::Monitor { .. }))
-            .cloned()
-            .collect();
-        for source in displays {
-            self.source_row(ui, &source);
-        }
-        ui.separator();
-        ui.heading("applications");
-        ui.add(
-            egui::TextEdit::singleline(&mut self.search)
-                .hint_text("find application")
-                .desired_width(f32::INFINITY),
-        );
-        let search = self.search.to_lowercase();
-        let windows: Vec<_> = self
-            .sources
-            .iter()
-            .filter(|s| {
-                matches!(s.kind, SourceKind::Window { .. })
-                    && format!("{} {}", s.app, s.name)
-                        .to_lowercase()
-                        .contains(&search)
-            })
-            .cloned()
-            .collect();
-        if windows.is_empty() {
-            ui.small("Open an application, then refresh sources.");
-        }
-        for source in windows {
-            self.source_row(ui, &source);
-        }
-        if let Some(source) = self.sources.iter().find(|s| s.id == self.default_id) {
-            ui.label(format!("hotkey app: {}", source.app));
-        }
-        ui.separator();
-        ui.heading("application audio tracks");
-        let mut seen = HashSet::new();
-        let apps: Vec<_> = self
-            .sources
-            .iter()
-            .filter(|s| !matches!(s.kind, SourceKind::Monitor { .. }) && seen.insert(s.app.clone()))
-            .map(|s| s.app.clone())
-            .collect();
-        for app in apps {
-            outlined().inner_margin(6.).show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    group_ui::drag_handle(ui, GroupSource::Audio { app: app.clone() });
-                    ui.add(egui::Label::new(RichText::new(&app).size(13.)).wrap());
-                });
-                ui.horizontal(|ui| {
-                    let mut armed = self.settings.audio_apps.contains(&app);
-                    if ui
-                        .add_enabled(!locked, egui::Checkbox::new(&mut armed, "rec"))
-                        .changed()
-                    {
-                        toggle(&mut self.settings.audio_apps, &app, armed);
-                        self.settings.capture_all_audio = false;
-                        self.settings.remember_app(&app, None);
-                        self.persist();
-                        self.sync_recording_sources();
-                    }
-                    let mut muted = self.settings.muted_audio.contains(&app);
-                    if ui.checkbox(&mut muted, "mute in new clips").changed() {
-                        toggle(&mut self.settings.muted_audio, &app, muted);
-                        self.settings.remember_app(&app, None);
-                        self.persist();
-                    }
-                });
-            });
-        }
+        self.source_manager_ui(ui);
     }
     fn source_row(&mut self, ui: &mut egui::Ui, source: &Source) {
         let viewing = self.live_id == source.id;
@@ -1377,19 +1168,44 @@ impl NoclipApp {
 
     fn arm_binding_sources(&mut self) {
         let available: Vec<_> = self.sources.iter().map(|s| s.id.clone()).collect();
-        for bind in self.settings.clip_bindings.iter().filter(|b| b.enabled) {
+        for bind in self
+            .settings
+            .clip_bindings
+            .clone()
+            .iter()
+            .filter(|b| b.enabled)
+        {
+            for source in &bind.sources {
+                self.remember_visible_source(source.clone());
+            }
+            if let Some(target) = &bind.video {
+                self.remember_visible_source(GroupSource::Video(target.clone()));
+            }
             for target in bind.video_targets() {
+                if let VideoTarget::Application { app, .. } = &target {
+                    self.settings.remember_app(app, Some(true));
+                }
                 if let Some(source) = target.resolve(&self.sources, &available, &self.live_id) {
                     self.selected.insert(source.id.clone());
                 }
             }
             let tracks = bind.selected_tracks();
             for app in &tracks.audio_apps {
+                self.remember_visible_source(GroupSource::Audio { app: app.clone() });
                 if !self.settings.audio_apps.contains(app) {
                     self.settings.audio_apps.push(app.clone());
                 }
             }
             for mic in &tracks.microphones {
+                self.remember_visible_source(GroupSource::Microphone {
+                    id: mic.clone(),
+                    name: self
+                        .settings
+                        .microphone_names
+                        .get(mic)
+                        .cloned()
+                        .unwrap_or_else(|| "microphone".into()),
+                });
                 if !self.settings.microphones.contains(mic) {
                     self.settings.microphones.push(mic.clone());
                 }
@@ -1516,17 +1332,7 @@ impl NoclipApp {
         }
     }
     fn settings_controls(&mut self, ui: &mut egui::Ui) {
-        if ui
-            .checkbox(
-                &mut self.settings.auto_record_new_apps,
-                "automatically record newly opened apps",
-            )
-            .changed()
-        {
-            self.persist();
-            self.sync_recording_sources();
-        }
-        ui.small("Recording must be on. Each app remembers rec, app audio, mute, and custom quality when reopened.");
+        ui.small("Only added sources are shown and recorded. Added apps remember their choices when reopened.");
         if ui
             .checkbox(
                 &mut self.settings.launch_at_login,
@@ -1823,145 +1629,7 @@ impl NoclipApp {
     }
 
     fn clip_drawer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let title = format!(
-            "clips {}  /  {} saved",
-            if self.clips_open { "^" } else { "v" },
-            self.clips.len()
-        );
-        if ui
-            .add_sized(
-                [
-                    ui.available_width(),
-                    if self.clips_open { 44. } else { 76. },
-                ],
-                egui::Button::new(RichText::new(title).size(20.)),
-            )
-            .clicked()
-        {
-            self.clips_open = !self.clips_open;
-        }
-        if self.clips_open {
-            outlined().inner_margin(10.).show(ui, |ui| {
-                if self.clips.is_empty() {
-                    ui.label("Your saved clips will appear here.");
-                    ui.small("Start recording, then press clip or your hotkey.");
-                }
-                let mut selected = None;
-                let mut visible_thumbnails = HashSet::new();
-                egui::ScrollArea::horizontal()
-                    .id_salt("clip-drawer")
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            for (index, clip) in self.clips.iter().enumerate() {
-                                let chosen = self
-                                    .editor
-                                    .as_ref()
-                                    .is_some_and(|editor| editor.clip.id == clip.id);
-                                let (rect, response) = ui.allocate_exact_size(
-                                    Vec2::new(220., 174.),
-                                    egui::Sense::click(),
-                                );
-                                if ui.is_rect_visible(rect) {
-                                    visible_thumbnails.insert(clip.id.clone());
-                                    let thumbnail =
-                                        self.thumbnails.entry(clip.id.clone()).or_insert_with(
-                                            || load_thumbnail_texture(ctx, &clip.thumbnail),
-                                        );
-                                    let painter = ui.painter().with_clip_rect(rect);
-                                    let text = if chosen { BLACK } else { WHITE };
-                                    painter.rect_filled(
-                                        rect,
-                                        0.,
-                                        if chosen { WHITE } else { BLACK },
-                                    );
-                                    painter.rect_stroke(
-                                        rect,
-                                        0.,
-                                        Stroke::new(
-                                            if response.hovered() { 2.0_f32 } else { 1.0_f32 },
-                                            WHITE,
-                                        ),
-                                        egui::StrokeKind::Inside,
-                                    );
-                                    let image_rect = egui::Rect::from_min_size(
-                                        rect.min + Vec2::new(6., 6.),
-                                        Vec2::new(208., 104.),
-                                    );
-                                    painter.rect_filled(image_rect, 0., BLACK);
-                                    if let Some(texture) = thumbnail {
-                                        let size = texture.size_vec2();
-                                        let scale = (image_rect.width() / size.x)
-                                            .min(image_rect.height() / size.y);
-                                        painter.image(
-                                            texture.id(),
-                                            egui::Rect::from_center_size(
-                                                image_rect.center(),
-                                                size * scale,
-                                            ),
-                                            egui::Rect::from_min_max(
-                                                egui::Pos2::ZERO,
-                                                egui::pos2(1., 1.),
-                                            ),
-                                            WHITE,
-                                        );
-                                    } else {
-                                        painter.text(
-                                            image_rect.center(),
-                                            egui::Align2::CENTER_CENTER,
-                                            "no thumbnail",
-                                            FontId::monospace(12.),
-                                            WHITE,
-                                        );
-                                    }
-                                    let title = painter.layout(
-                                        clip.name.clone(),
-                                        FontId::monospace(11.),
-                                        text,
-                                        208.,
-                                    );
-                                    painter.galley(rect.min + Vec2::new(6., 116.), title, text);
-                                    painter.text(
-                                        rect.min + Vec2::new(6., 154.),
-                                        egui::Align2::LEFT_TOP,
-                                        format!(
-                                            "{:.1}s / {} audio tracks",
-                                            clip.duration,
-                                            clip.audio.len()
-                                        ),
-                                        FontId::monospace(11.),
-                                        text,
-                                    );
-                                }
-                                if response
-                                    .on_hover_text(format!("Open in editor\n{}", clip.name))
-                                    .clicked()
-                                {
-                                    selected = Some(index);
-                                }
-                            }
-                        });
-                    });
-                if self.thumbnails.len() > 64 {
-                    self.thumbnails
-                        .retain(|id, _| visible_thumbnails.contains(id));
-                }
-                if let Some(index) = selected {
-                    self.select_clip(index, ctx);
-                }
-                if ui.small_button("open clips folder").clicked() {
-                    open_folder(&self.settings.output_dir.join("Clips"));
-                }
-                if !self.group_outputs.is_empty() && ui.button("share last group").clicked() {
-                    self.share_window =
-                        crate::share::ExportWindow::from_outputs(self.group_outputs.clone(), ctx);
-                    if let (Some(window), Some(notice)) =
-                        (&mut self.share_window, &self.group_notice)
-                    {
-                        window.set_notice(notice.clone());
-                    }
-                }
-            });
-        }
+        self.clip_grid(ui, ctx);
     }
 
     fn show_editor_and_share(&mut self, ctx: &egui::Context) {
@@ -1999,7 +1667,7 @@ impl NoclipApp {
             }
             ui.small("Drag the preview's bottom-right corner to resize.");
         });
-        let reserved = if self.clips_open { 300. } else { 90. };
+        let reserved = if self.clips_open { 380. } else { 90. };
         let size = Vec2::new(
             if self.settings.preview_width > 0. {
                 self.settings.preview_width.clamp(240., 16384.)
@@ -2412,6 +2080,8 @@ fn dashboard_test(
             app.settings.microphones = app.microphones.iter().map(|m| m.id.clone()).collect();
             app.microphone_status = app.microphones.iter().map(|m| (m.id.clone(), audio::MicrophoneStatus { id: m.id.clone(), level: 0.15, live: true })).collect();
             app.sources = (1..=3).map(|index| Source { id: format!("monitor-{index}"), name: format!("Display {index} / full monitor name"), app: format!("Display {index}"), kind: SourceKind::Monitor { index, device: format!("DISPLAY{index}") }, width: 1920, height: 1080 }).chain((1..=3).map(|index| Source { id: format!("window-{index}"), name: format!("Application {index} / full window title without a nested application scrollbar"), app: format!("application{index}.exe"), kind: SourceKind::Window { hwnd: index, pid: index as u32 }, width: 1920, height: 1080 })).collect();
+            if std::env::args().any(|a| a == "--sources-ui-test") { app.validate_source_fixture()?; }
+            else { app.settings.added_sources=app.source_candidates(); app.settings.added_sources_initialized=true; }
             let mut image = egui::ColorImage::new([960, 540], BLACK);
             for y in 0..540 { for x in 0..960 { if x % 120 < 2 || y % 90 < 2 { image.pixels[y*960+x] = Color32::from_gray(50); } } }
             app.texture = Some(cc.egui_ctx.load_texture("test-pattern", image, egui::TextureOptions::LINEAR));

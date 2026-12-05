@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.0 — 2026-12-05
+
+- Add displays, applications, audio, and microphones through searchable **+** pickers. Only added sources are shown; **x** removes them from recording and groups. Source lists persist and existing armed choices migrate.
+- Replace the horizontal clip strip with a vertical thumbnail grid and per-clip trash icons. Recording folders go to Windows Recycle Bin; unrelated files and separate exports are retained.
+- Keep replay history through temporary encoder load using real timestamps instead of restarting after a frame backlog. Use actual segment timing when saving variable-frame-rate footage.
+- Require the full requested replay duration and show warm-up progress instead of silently saving shorter clips. New groups default to the global replay length.
+- Align packet-copy group sharing to the requested range without keyframe lead-in; manual save-original behavior is retained.
+
+Validation: 30 tests, clippy, native 60-second recording with a deliberate stall, source picker/list persistence checks, clip grid rendering, monitor save routes, and real group video/audio exports.
+
 ## 0.6.3 — 2026-12-05
 
 - Show a small black-and-white **clip captured** notice in the active display's top-right corner after a successful regular or group save. It closes after three seconds without taking focus or intercepting clicks, and is excluded from recordings.

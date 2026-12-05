@@ -48,6 +48,14 @@ impl Drop for ClearEncoder {
 
 pub const SEGMENT_SECONDS: f64 = 2.;
 
+#[derive(Clone, Debug)]
+pub struct VideoSegment {
+    pub sequence: u64,
+    pub path: PathBuf,
+    pub start: f64,
+    pub end: f64,
+}
+
 fn prepare_borderless() -> Result<()> {
     use std::sync::OnceLock;
     use windows::{
@@ -121,6 +129,38 @@ impl Ring {
             .collect();
         files.sort_by_key(|f| f.0);
         files
+    }
+    pub fn video_segments(&self) -> Vec<VideoSegment> {
+        let Ok(list) = fs::read_to_string(self.dir.join("segments.csv")) else {
+            return vec![];
+        };
+        list.lines()
+            .filter_map(|line| {
+                let mut fields = line.rsplitn(3, ',');
+                let end: f64 = fields.next()?.parse().ok()?;
+                let start: f64 = fields.next()?.parse().ok()?;
+                let name = Path::new(fields.next()?.trim_matches('"'))
+                    .file_name()?
+                    .to_str()?;
+                let sequence = name
+                    .strip_prefix("seg-")?
+                    .strip_suffix(".ts")?
+                    .parse()
+                    .ok()?;
+                let path = self.dir.join(name);
+                (start.is_finite()
+                    && end.is_finite()
+                    && start >= 0.
+                    && end > start
+                    && path.is_file())
+                .then_some(VideoSegment {
+                    sequence,
+                    path,
+                    start,
+                    end,
+                })
+            })
+            .collect()
     }
     pub fn terminate_encoder(&self) -> bool {
         terminate_encoder(&self.encoder_process)
@@ -696,6 +736,8 @@ fn record(
         "32",
         "-analyzeduration",
         "0",
+        "-use_wallclock_as_timestamps",
+        "1",
         "-f",
         "rawvideo",
         "-pixel_format",
@@ -730,6 +772,8 @@ fn record(
         ]);
     }
     cmd.args([
+        "-fps_mode",
+        "vfr",
         "-c:v",
         encoder,
         "-b:v",
@@ -759,6 +803,14 @@ fn record(
         "-segment_format",
         "mpegts",
     ])
+    .args([
+        "-segment_list_type",
+        "csv",
+        "-segment_list_size",
+        &((ring.retain / 2) + 10).to_string(),
+        "-segment_list",
+    ])
+    .arg(ring.dir.join("segments.csv"))
     .arg(ring.dir.join("seg-%08d.ts"))
     .stdin(video_input)
     .stdout(Stdio::null())
@@ -776,12 +828,13 @@ fn record(
         crate::flash::start(source.clone(), stop.clone());
     }
     let mut written = 0_u64;
+    let interval = Duration::from_secs_f64(1. / settings.fps as f64);
+    let mut next_frame = Instant::now();
     let outcome = (|| -> Result<()> {
         while !stop.load(Ordering::Relaxed) {
-            let target = epoch + Duration::from_secs_f64(written as f64 / settings.fps as f64);
             let now = Instant::now();
-            if target > now {
-                thread::sleep(target - now);
+            if next_frame > now {
+                thread::sleep(next_frame - now);
             }
             // Cloning an Arc keeps the queue bounded to the newest frame.
             let pixels = latest
@@ -809,6 +862,15 @@ fn record(
                 }
             }
             written += 1;
+            if written == settings.fps as u64 * 3
+                && std::env::args().any(|a| a == "--replay-duration-test")
+            {
+                thread::sleep(Duration::from_secs(3));
+            }
+            // Do not replay a backlog of duplicate frames after GPU/encoder
+            // contention. Packet timestamps keep real elapsed time, including
+            // temporary frame-rate drops, without destroying the replay buffer.
+            next_frame = (next_frame + interval).max(Instant::now());
             ring.frames_written.store(written, Ordering::Relaxed);
             if written.is_multiple_of(settings.fps as u64) {
                 ring.prune();
@@ -818,11 +880,6 @@ fn record(
                         ring.dir.join("encoder.log").display()
                     );
                 }
-                // Do not silently produce an increasingly delayed replay when encoding cannot keep up.
-                anyhow::ensure!(
-                    epoch.elapsed().as_secs_f64() - written as f64 / (settings.fps as f64) < 5.,
-                    "Encoder cannot keep up. Lower FPS, resolution, or number of sources."
-                );
             }
         }
         Ok(())

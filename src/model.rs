@@ -59,6 +59,8 @@ pub struct Settings {
     pub follow_recorded_app: bool,
     pub preview_width: f32,
     pub preview_height: f32,
+    pub added_sources: Vec<GroupSource>,
+    pub added_sources_initialized: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -110,6 +112,8 @@ impl Default for Settings {
             follow_recorded_app: true,
             preview_width: 0.,
             preview_height: 0.,
+            added_sources: vec![],
+            added_sources_initialized: false,
         }
     }
 }
@@ -310,7 +314,7 @@ impl Settings {
                 let record = if initial {
                     self.armed_apps.contains(app)
                 } else {
-                    self.auto_record_new_apps
+                    self.auto_record_new_apps && !self.added_sources_initialized
                 };
                 entry.insert(AppChoice {
                     record,

@@ -115,7 +115,7 @@ impl NoclipApp {
                 hotkey,
                 video: None,
                 tracks: ClipTracks {
-                    seconds: self.settings.replay_seconds.min(30),
+                    seconds: self.settings.replay_seconds,
                     ..Default::default()
                 },
                 group: true,

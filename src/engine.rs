@@ -766,7 +766,7 @@ pub fn group_outputs(
                 |_| {},
             )?
         } else {
-            media::save_original(&session.ffmpeg, &clip, index, &gains, false, &output)?
+            media::save_replay(&session.ffmpeg, &clip, index, &gains, false, &output)?
         };
         outputs.push((path, video.thumbnail.clone()));
     }
