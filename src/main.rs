@@ -13,6 +13,7 @@ mod gpu_capture;
 mod hotkey;
 mod media;
 mod model;
+mod notification;
 mod playback;
 mod replay;
 mod runtime;
@@ -24,6 +25,9 @@ mod validation;
 
 fn main() -> anyhow::Result<()> {
     let arguments: Vec<String> = std::env::args().collect();
+    if arguments.iter().any(|a| a == "--notification-test") {
+        return notification::validate();
+    }
     if arguments.iter().any(|a| a == "--monitor-ui-test") {
         return ui::monitor_clip_test();
     }

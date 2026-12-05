@@ -4,7 +4,7 @@ A native Rust Windows replay recorder with a black-and-white, pixel-font interfa
 
 ## Run
 
-Open `dist/Noclip-0.6.2/Noclip.exe`. Quit older running copies from the tray menu first so they release the clip hotkey and any older capture outlines. Friends can extract the ZIP and run the app without installing Rust. Keep the bundled video tools and runtime files beside the executable.
+Open `dist/Noclip-0.6.3/Noclip.exe`. Quit older running copies from the tray menu first so they release the clip hotkey and any older capture outlines. Friends can extract the ZIP and run the app without installing Rust. Keep the bundled video tools and runtime files beside the executable.
 
 Requires 64-bit Windows 11 for the supported configuration, current graphics drivers, and an available encoder. Application audio uses Windows process-loopback capture (build 20348+). Hardware recording supports NVIDIA NVENC, AMD AMF, and Intel Quick Sync, with an explicit CPU option and automatic CPU fallback when no hardware encoder passes the startup probe.
 
@@ -32,7 +32,7 @@ After an export or original-quality save finishes, a separate **export ready** w
 
 Expand **groups** in the left sidebar and click **+ new group**. Drag a source's **::** handle into the group's outlined area: displays, app windows, app audio, and microphone inputs each have a handle. **+ add source** provides the same choices without dragging. Remove a member with its **x**. Give the group a name, choose its replay length, and click the key button to press/release a new shortcut. Group settings and binds are remembered.
 
-Adding sources to an enabled group arms those inputs while recording is on. A group needs at least one display/app window; add exactly the audio and mic tracks wanted in its finished files. The group hotkey or **clip group** saves **one separate MP4 per selected video source**, each containing only the group's selected audio/mics mixed into one sharing track. Other recordings are excluded from its saved project. The editor stays closed, and the share window opens with a file selector so each finished clip can be dragged directly into Discord or another app.
+Adding sources to an enabled group arms those inputs while recording is on. A group needs at least one display/app window; add exactly the audio and mic tracks wanted in its finished files. The group hotkey or **clip group** saves **one separate MP4 per selected video source**, each containing only the group's selected audio/mics mixed into one sharing track. Other recordings are excluded from its saved project. The editor and share window stay closed. Open **clips → share last group** for a file selector and drag each finished clip into Discord or another app.
 
 Groups default to original video quality without video re-encoding; these files can include up to two seconds of keyframe lead-in. Enable **limit each file's size** for automatic trimmed/compressed exports with a per-file MB cap. Actual byte limits are checked. The source recording project stays in the clip library as well. Missing video sources produce an error rather than saving a different screen. Unavailable selected app audio or mics are omitted with a notice so they do not block a monitor clip.
 
@@ -44,8 +44,8 @@ Previews and recordings use borderless capture. Each screen or application flash
 2. Choose **use as default** beneath the selected application to make it the hotkey's default source. Previewing another application or editing a clip does not change that default.
 3. Under **audio tracks**, select the applications to record independently. **capture all audio** selects all currently available application audio sources as separate tracks. Mute defaults affect new clips' initial export mix; original tracks are retained.
 4. Set resolution, FPS, and replay duration above the preview. Expand **settings** for bitrate, encoder, keybind, and save location. The selected application's **quality** control allows a recording override.
-5. Click **start recording**, wait a few seconds, then press **clip** or your keybind (initially **Ctrl+Shift+F8**). With automatic app recording enabled, you can also start an empty buffer that waits for an application to open. Click the keybind button, press a new key or combination, and release it to save. Single keys such as **F8** are supported. **Esc** cancels; shortcuts in use by another app are rejected. **clip another app** opens the source chooser. Settings can also make the hotkey always open that chooser.
-6. A hotkey save keeps every available armed screen/application against the same timeline, plus independent application audio tracks. It stays in the clip library immediately; exporting is optional. New recording and suggested export names use `HH-MM-SS-DD-MM-YYYY-application` or `HH-MM-SS-DD-MM-YYYY-monitorN`.
+5. Click **start recording**, wait a few seconds, then press **clip** or your keybind (initially **Ctrl+Shift+F8**). With automatic app recording enabled, you can also start an empty buffer that waits for an application to open. Click the keybind button, press a new key or combination, and release it to save. Single keys such as **F8** are supported. **Esc** cancels; shortcuts in use by another app are rejected. **clip another app** opens the source chooser. Hotkeys save directly without bringing Noclip forward.
+6. A hotkey save keeps every available armed screen/application against the same timeline, plus independent application audio tracks. A successful save shows **clip captured** in the active display's top-right corner for three seconds. It does not take focus, intercept clicks, appear in recordings, or change Noclip's window state. Errors show **clip failed** quietly; open Noclip for the full error. It stays in the clip library immediately; exporting is optional. New recording and suggested export names use `HH-MM-SS-DD-MM-YYYY-application` or `HH-MM-SS-DD-MM-YYYY-monitorN`.
 7. Expand **clips** and click a thumbnail to open its editor. Choose a saved video source on the left. The **x** beside each source removes it from this edit; **undo source removals** restores it. Original recordings are retained and at least one source stays available. Saving/exporting uses the selected screen. Drag the large **in / out** handles to cut either end, or drag across the video row to select a range in either direction. Click or drag the ruler to seek. Audio tracks have include/mute, volume, and solo controls. Edits save automatically to `edit.json` and restore when reopened.
 8. Use **save original** to save the full chosen video at its recorded resolution, FPS, and encoded video quality. It copies video packets without re-encoding; selected audio is muxed to AAC for MP4 playback. It ignores trim and canvas changes. The recording assets in the library are kept as well.
 9. Use **export trim** or the right-side export panel for a trimmed MP4. Choose original, portrait 9:16, or square 1:1 canvas, resolution/FPS, and a file-size preset or custom MB cap. Portrait/square canvases fit the full video with black padding. Export uses two-pass encoding, checks the actual byte count, and retries if necessary. A result that still exceeds the cap is not published as successful.
@@ -93,7 +93,7 @@ cargo run
 cargo test
 cargo clippy --all-targets -- -D warnings
 cargo build --release
-./scripts/package.ps1 -BundleName Noclip-0.6.2
+./scripts/package.ps1 -BundleName Noclip-0.6.3
 ```
 
 Additional end-to-end checks:
@@ -104,6 +104,7 @@ cargo run -- --capture-test
 cargo run -- --editor-test
 cargo run -- --display-test
 cargo run -- --border-test
+cargo run -- --notification-test
 cargo run -- --capture-mic-test
 cargo run -- --performance-test
 cargo run -- --performance-ui-test
@@ -121,6 +122,8 @@ To render the actual editor UI with a generated fixture for layout inspection:
 `--display-test` checks every connected monitor's device mapping and actual preview frame delivery without saving screen pixels. `--editor-test` also checks source-removal persistence and writes CPU layout/tessellation measurements to `performance.txt` (GPU presentation and recording load are excluded).
 
 `--border-test` checks borderless frame delivery and the actual white indicator's color, one-second lifetime, click-through/no-activation styles, capture exclusion, and native window cleanup. The implementation follows the [Windows capture border API](https://learn.microsoft.com/en-us/uwp/api/windows.graphics.capture.graphicscapturesession.isborderrequired).
+
+`--notification-test` checks the native clip notice's top-right placement, three-second lifetime, click-through/no-activation styles, capture exclusion, foreground preservation, and cleanup. `--monitor-ui-test` saves real monitor clips through the regular, button, and group routes while checking hidden/minimized/maximized window states and that group saves do not open the editor or share window.
 
 `--capture-mic-test` records all currently active microphone endpoints along with two generated test windows and their isolated audio. It validates independent 48kHz tracks, simultaneous capture, mic switching without restarting video, and automatic recording on launch. Its native UI check also verifies that hiding the recorder stops preview updates while recording frames keep advancing. Media stays local under `test-output`.
 

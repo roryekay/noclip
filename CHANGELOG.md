@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.3 — 2026-12-05
+
+- Show a small black-and-white **clip captured** notice in the active display's top-right corner after a successful regular or group save. It closes after three seconds without taking focus or intercepting clicks, and is excluded from recordings.
+- Keep the recorder hidden, minimized, maximized, or open as it was. Clip errors use a passive **clip failed** notice rather than restoring the app.
+- Group clips no longer open the share window automatically. Open **clips → share last group** when ready to drag the saved files; manual editor exports still open their share window.
+- Clip hotkeys always save directly. The explicit **clip another app** button still opens the source chooser.
+
+Validation: 29 tests, clippy, native notification focus/lifetime/placement checks, and real monitor saves while hidden, minimized, and maximized.
+
 ## 0.6.2 — 2026-12-05
 
 - Flash the white recording border once per enabled screen/application, instead of repeating it whenever a capture or encoder reconnects.

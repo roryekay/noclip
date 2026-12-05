@@ -2,6 +2,7 @@
 use super::*;
 use anyhow::{Context, Result};
 use std::sync::atomic::{AtomicBool, Ordering};
+use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible, IsZoomed};
 
 pub fn run() -> Result<()> {
     let root = std::env::current_dir()?.join("test-output").join(format!(
@@ -63,11 +64,13 @@ pub fn run() -> Result<()> {
                 max_mb: None,
             });
             Ok(Box::new(TestApp {
+                _wake: crate::discovery::WindowWatcher::new(cc.egui_ctx.clone(), app.native_window),
                 app,
                 finished,
                 began: Instant::now(),
                 ready: None,
                 stage: 0,
+                state: 0,
             }))
         }),
     )
@@ -78,21 +81,41 @@ pub fn run() -> Result<()> {
     );
     std::fs::write(
         &report,
-        "PASS\nRegular hotkey route saved a monitor with an unavailable app as default\nOn-screen clip route saved a monitor without an application selected\nGroup hotkey route produced a shareable monitor MP4 with missing game audio\nMissing audio notice shown; editor stayed closed\n",
+        "PASS\nRegular hotkey saved a monitor while hidden in the tray\nOn-screen clip handler saved without restoring the minimized recorder\nGroup saved a shareable monitor MP4 while recorder stayed maximized\nGroup did not open a share/editor window or take focus\nUnavailable audio notice retained for manual sharing\n",
     )?;
     println!("PASS: {}", report.display());
     Ok(())
 }
 struct TestApp {
+    _wake: crate::discovery::WindowWatcher,
     app: NoclipApp,
     finished: Arc<AtomicBool>,
     began: Instant,
     ready: Option<Instant>,
     stage: u8,
+    state: u8,
 }
 impl eframe::App for TestApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.app.update(ctx, frame);
+        let window = self.app.native_window.hwnd();
+        let state_preserved = unsafe {
+            match self.state {
+                1 => self.app.hidden && !IsWindowVisible(window).as_bool(),
+                2 => IsIconic(window).as_bool(),
+                3 => IsZoomed(window).as_bool() && !self.app.hidden,
+                _ => true,
+            }
+        };
+        if !state_preserved {
+            eprintln!(
+                "Clip changed the recorder's hidden/minimized/maximized state at stage {}",
+                self.stage
+            );
+            self.app.quit = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         if self.app.recording
             && self
                 .app
@@ -116,27 +139,51 @@ impl eframe::App for TestApp {
         {
             match self.stage {
                 0 => {
+                    self.app.hidden = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                    self.stage = 10;
+                }
+                10 if unsafe { !IsWindowVisible(window).as_bool() } => {
+                    self.state = 1;
                     self.app.default_id = "unrecorded-application".into();
                     self.app.live_id = "unrecorded-preview".into();
                     self.app.hotkey_pressed(ctx);
                     self.stage = 1;
                 }
                 1 if self.app.clips.len() == 1 => {
+                    self.state = 0;
+                    self.app.hidden = false;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                    self.stage = 11;
+                }
+                11 if unsafe { IsIconic(window).as_bool() } => {
+                    self.state = 2;
                     self.app.save_default_replay();
                     self.stage = 2;
                 }
                 2 if self.app.clips.len() == 2 => {
+                    self.state = 0;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+                    self.stage = 12;
+                }
+                12 if unsafe { IsZoomed(window).as_bool() } => {
+                    self.state = 3;
                     self.app.save_binding("monitor-group-test");
                     self.stage = 3;
                 }
                 3 if self.app.clips.len() == 3
                     && self
                         .app
-                        .share_window
-                        .as_ref()
-                        .is_some_and(|w| w.path.is_file()) =>
+                        .group_outputs
+                        .first()
+                        .is_some_and(|(path, _)| path.is_file()) =>
                 {
-                    if self.app.editor.is_none() && self.app.status.contains("Saved without") {
+                    if self.app.editor.is_none()
+                        && self.app.share_window.is_none()
+                        && self.app.status.contains("Saved without")
+                    {
                         self.finished.store(true, Ordering::Relaxed);
                     }
                     self.app.quit = true;

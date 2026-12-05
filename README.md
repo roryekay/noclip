@@ -32,7 +32,7 @@ Supported configuration: **64-bit Windows 11**, current graphics drivers, and an
 
 Expand **groups → + new group**. Drag the **::** handles beside displays, apps, application audio, and microphone inputs into the group, or use **+ add source**. Give it a name and click its key button to set a shortcut.
 
-The shortcut saves **one video per selected screen/app**, mixes only the chosen audio/mics into each file, and opens the share window. Choose the file from the dropdown and drag its tile into another app. Groups default to original video quality; enable **limit each file's size** for automatic compression.
+The shortcut saves **one video per selected screen/app** and mixes only the chosen audio/mics into each file. A small **clip captured** notice confirms success without changing Noclip's window state or taking focus. Open **clips → share last group**, choose the file from the dropdown, and drag its tile into another app. Groups default to original video quality; enable **limit each file's size** for automatic compression.
 
 ![Ready-to-share group clips](docs/images/sharing.png)
 
@@ -51,7 +51,7 @@ cargo clippy --all-targets --locked -- -D warnings
 To make the portable Windows ZIP using a local FFmpeg distribution:
 
 ```powershell
-./scripts/package.ps1 -FfmpegDirectory C:\ffmpeg\bin -BundleName Noclip-0.6.2
+./scripts/package.ps1 -FfmpegDirectory C:\ffmpeg\bin -BundleName Noclip-0.6.3
 ```
 
 The [user guide](docs/USER_GUIDE.md#develop) documents native capture, microphone, editor, group, and tray regression checks. These require an interactive Windows desktop and suitable capture/audio devices.

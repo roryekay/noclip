@@ -73,6 +73,9 @@ pub struct NoclipApp {
     settings: Settings,
     editor: Option<crate::editor::ClipEditor>,
     share_window: Option<crate::share::ExportWindow>,
+    group_outputs: Vec<(std::path::PathBuf, std::path::PathBuf)>,
+    group_notice: Option<String>,
+    notifications: crate::notification::Notifications,
     instance_requests: Option<crossbeam_channel::Receiver<()>>,
     backend: Backend,
     sources: Vec<Source>,
@@ -167,6 +170,9 @@ impl NoclipApp {
             settings,
             editor: None,
             share_window: None,
+            group_outputs: vec![],
+            group_notice: None,
+            notifications: crate::notification::Notifications::new(),
             instance_requests: None,
             backend: Backend::new(),
             sources: vec![],
@@ -746,8 +752,13 @@ impl NoclipApp {
             self.save_replay(source.id.clone());
         } else {
             self.error = Some("No screen or app is producing a replay yet. Selected captures are reconnecting; try again after the buffer warms up.".into());
-            self.hidden = false;
-            self.native_window.restore();
+            self.notify_clip_error();
+        }
+    }
+    fn notify_clip_error(&self) {
+        if let Some(error) = &self.error {
+            crate::diagnostics::record("clip-error", error);
+            self.notifications.failed(error);
         }
     }
     fn show(&mut self, ctx: &egui::Context) {
@@ -780,21 +791,16 @@ impl NoclipApp {
             },
         ));
     }
-    fn hotkey_pressed(&mut self, ctx: &egui::Context) {
+    fn hotkey_pressed(&mut self, _ctx: &egui::Context) {
         if !self.recording {
             self.error = Some("The replay buffer is off. Start recording before clipping.".into());
-            self.show(ctx);
+            self.notify_clip_error();
             return;
         }
         if self.busy {
             return;
         }
-        if self.settings.hotkey_picker {
-            self.picker = true;
-            self.show(ctx);
-        } else {
-            self.save_default_replay();
-        }
+        self.save_default_replay();
     }
     fn save_binding(&mut self, id: &str) {
         if self.busy || self.transitioning {
@@ -883,7 +889,7 @@ impl NoclipApp {
                     self.transitioning = false;
                     self.busy = false;
                     if saving {
-                        self.show(ctx);
+                        self.notify_clip_error();
                     }
                 }
                 Event::Started { encoder, sources } => {
@@ -924,6 +930,7 @@ impl NoclipApp {
                         "Clip saved: {video_count} video / {audio_count} audio tracks. Click its thumbnail to edit."
                     );
                     self.clips_open = true;
+                    self.notifications.captured("saved to your clip library");
                 }
                 Event::GroupLibrary(clip) => {
                     self.clips.insert(0, *clip);
@@ -932,19 +939,27 @@ impl NoclipApp {
                 Event::GroupReady { outputs, omitted } => {
                     self.error = None;
                     self.status = format!(
-                        "Group saved: {} ready-to-share MP4 files. Drag a file from the share window.",
+                        "Group saved: {} ready-to-share MP4 files. Open clips, then share last group.",
                         outputs.len()
                     );
-                    self.share_window = crate::share::ExportWindow::from_outputs(outputs, ctx);
+                    let count = outputs.len();
+                    self.group_outputs = outputs;
+                    self.group_notice = None;
                     if !omitted.is_empty() {
                         let notice = format!("Saved without unavailable {}.", omitted.join(", "));
                         crate::diagnostics::record("clip-warning", &notice);
                         self.status.push_str(&format!(" {notice}"));
-                        if let Some(window) = &mut self.share_window {
-                            window.set_notice(notice);
-                        }
+                        self.group_notice = Some(notice);
                     }
                     self.busy = false;
+                    self.notifications.captured(&format!(
+                        "{count} files saved{}",
+                        if self.group_notice.is_some() {
+                            " / some audio unavailable"
+                        } else {
+                            ""
+                        }
+                    ));
                 }
                 Event::JobDone => self.busy = false,
                 Event::Microphones(values) => {
@@ -973,10 +988,7 @@ impl NoclipApp {
             for id in pressed {
                 self.save_binding(&id);
                 if self.error.is_some() && !self.busy {
-                    if let Some(error) = &self.error {
-                        crate::diagnostics::record("clip-error", error);
-                    }
-                    self.show(ctx);
+                    self.notify_clip_error();
                 }
             }
         }
@@ -1607,7 +1619,7 @@ impl NoclipApp {
         if self.key_capture.is_some() {
             ui.small("Press a key or combination. Esc cancels.");
         }
-        ui.checkbox(&mut self.settings.hotkey_picker, "choose an app on hotkey");
+        ui.small("Clip hotkeys save quietly. Use clip another app to choose a source.");
         self.clip_bindings_ui(ui);
         egui::CollapsingHeader::new("files + advanced").show(ui,|ui|{
             ui.add_enabled_ui(!self.recording&&!self.transitioning,|ui|{
@@ -1938,6 +1950,15 @@ impl NoclipApp {
                 }
                 if ui.small_button("open clips folder").clicked() {
                     open_folder(&self.settings.output_dir.join("Clips"));
+                }
+                if !self.group_outputs.is_empty() && ui.button("share last group").clicked() {
+                    self.share_window =
+                        crate::share::ExportWindow::from_outputs(self.group_outputs.clone(), ctx);
+                    if let (Some(window), Some(notice)) =
+                        (&mut self.share_window, &self.group_notice)
+                    {
+                        window.set_notice(notice.clone());
+                    }
                 }
             });
         }
