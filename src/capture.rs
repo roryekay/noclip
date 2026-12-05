@@ -3,6 +3,7 @@ use crate::{
     model::{Settings, Source, SourceKind},
 };
 use anyhow::{Context, Result};
+use std::os::windows::io::{AsHandle, AsRawHandle, OwnedHandle};
 use std::{
     fs,
     io::Write,
@@ -26,6 +27,24 @@ use windows_capture::{
     },
     window::Window,
 };
+type EncoderProcess = Arc<Mutex<Option<Arc<OwnedHandle>>>>;
+
+fn terminate_encoder(process: &EncoderProcess) -> bool {
+    let process = process.lock().unwrap().clone();
+    process.is_some_and(|handle| unsafe {
+        windows::Win32::System::Threading::TerminateProcess(
+            windows::Win32::Foundation::HANDLE(handle.as_raw_handle()),
+            1,
+        )
+        .is_ok()
+    })
+}
+struct ClearEncoder(EncoderProcess);
+impl Drop for ClearEncoder {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().take();
+    }
+}
 
 pub const SEGMENT_SECONDS: f64 = 2.;
 
@@ -60,6 +79,7 @@ pub struct Ring {
     pub encoder_pid: Arc<AtomicU32>,
     pub frames_written: Arc<AtomicU64>,
     pub gpu_upload: Arc<AtomicBool>,
+    encoder_process: EncoderProcess,
 }
 
 impl Ring {
@@ -75,6 +95,7 @@ impl Ring {
             encoder_pid: Arc::new(AtomicU32::new(0)),
             frames_written: Arc::new(AtomicU64::new(0)),
             gpu_upload: Arc::new(AtomicBool::new(false)),
+            encoder_process: Arc::new(Mutex::new(None)),
         })
     }
     pub fn files(&self) -> Vec<(u64, PathBuf)> {
@@ -98,6 +119,12 @@ impl Ring {
             .collect();
         files.sort_by_key(|f| f.0);
         files
+    }
+    pub fn terminate_encoder(&self) -> bool {
+        terminate_encoder(&self.encoder_process)
+    }
+    pub fn encoder_started(&self) -> bool {
+        self.encoder_process.lock().unwrap().is_some()
     }
     pub fn prune(&self) {
         let _lock = self.io.lock().unwrap();
@@ -398,6 +425,7 @@ impl GraphicsCaptureApiHandler for Handler {
 pub struct VideoWorker {
     pub stop: Arc<AtomicBool>,
     handle: Option<thread::JoinHandle<()>>,
+    encoder_process: EncoderProcess,
 }
 
 /// A bounded 1080p preview with a live 60/15 FPS limit. It never starts an encoder or writes files.
@@ -508,13 +536,33 @@ impl Drop for VideoWorker {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
+            let began = Instant::now();
+            while !handle.is_finished() && began.elapsed() < Duration::from_secs(2) {
+                thread::sleep(Duration::from_millis(10));
+            }
+            if !handle.is_finished() {
+                terminate_encoder(&self.encoder_process);
+            }
+            while !handle.is_finished() && began.elapsed() < Duration::from_secs(4) {
+                thread::sleep(Duration::from_millis(10));
+            }
+            if handle.is_finished() {
+                let _ = handle.join();
+            } else {
+                crate::diagnostics::record(
+                    "capture",
+                    "Capture cleanup delayed after encoder termination; shutdown continues in background.",
+                );
+            }
         }
     }
 }
 impl VideoWorker {
     pub fn is_finished(&self) -> bool {
         self.handle.as_ref().is_none_or(|h| h.is_finished())
+    }
+    pub fn is_running(&self) -> bool {
+        !self.stop.load(Ordering::Relaxed) && !self.is_finished()
     }
 }
 
@@ -528,6 +576,7 @@ pub fn start(
 ) -> VideoWorker {
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = stop.clone();
+    let encoder_process = ring.encoder_process.clone();
     let handle = thread::spawn(move || {
         let result = record(
             &source,
@@ -545,6 +594,7 @@ pub fn start(
     VideoWorker {
         stop,
         handle: Some(handle),
+        encoder_process,
     }
 }
 
@@ -713,6 +763,8 @@ fn record(
     .stderr(Stdio::from(log));
     let mut child = cmd.spawn().context("Could not start recording encoder")?;
     drop(cmd);
+    *ring.encoder_process.lock().unwrap() = Some(Arc::new(child.as_handle().try_clone_to_owned()?));
+    let _clear_encoder = ClearEncoder(ring.encoder_process.clone());
     ring.encoder_pid.store(child.id(), Ordering::Relaxed);
     let epoch = Instant::now();
     *ring.epoch.lock().unwrap() = Some(epoch);
@@ -786,6 +838,42 @@ fn record(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stopping_capture_unblocks_a_stalled_encoder_pipe() {
+        let mut child = media::command("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Sleep -Seconds 60",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let process = Arc::new(Mutex::new(Some(Arc::new(
+            child.as_handle().try_clone_to_owned().unwrap(),
+        ))));
+        let mut input = child.stdin.take().unwrap();
+        let worker = thread::spawn(move || {
+            let _ = input.write_all(&vec![0; 16 * 1024 * 1024]);
+            drop(input);
+            let _ = child.wait();
+        });
+        let capture = VideoWorker {
+            stop: Arc::new(AtomicBool::new(false)),
+            handle: Some(worker),
+            encoder_process: process,
+        };
+        thread::sleep(Duration::from_millis(100));
+        let began = Instant::now();
+        drop(capture);
+        assert!(
+            began.elapsed() < Duration::from_secs(4),
+            "Stopping capture blocked behind encoder stdin"
+        );
+    }
     #[test]
     fn nv12_preview_uses_studio_range_bt709() {
         for (y, u, v, expected) in [

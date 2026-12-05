@@ -4,7 +4,7 @@ A native Rust Windows replay recorder with a black-and-white, pixel-font interfa
 
 ## Run
 
-Open `dist/Noclip-0.6.0/Noclip.exe`. Quit older running copies from the tray menu first so they release the clip hotkey and any older capture outlines. Friends can extract the ZIP and run the app without installing Rust. Keep the bundled video tools and runtime files beside the executable.
+Open `dist/Noclip-0.6.1/Noclip.exe`. Quit older running copies from the tray menu first so they release the clip hotkey and any older capture outlines. Friends can extract the ZIP and run the app without installing Rust. Keep the bundled video tools and runtime files beside the executable.
 
 Requires 64-bit Windows 11 for the supported configuration, current graphics drivers, and an available encoder. Application audio uses Windows process-loopback capture (build 20348+). Hardware recording supports NVIDIA NVENC, AMD AMF, and Intel Quick Sync, with an explicit CPU option and automatic CPU fallback when no hardware encoder passes the startup probe.
 
@@ -34,7 +34,9 @@ Expand **groups** in the left sidebar and click **+ new group**. Drag a source's
 
 Adding sources to an enabled group arms those inputs while recording is on. A group needs at least one display/app window; add exactly the audio and mic tracks wanted in its finished files. The group hotkey or **clip group** saves **one separate MP4 per selected video source**, each containing only the group's selected audio/mics mixed into one sharing track. Other recordings are excluded from its saved project. The editor stays closed, and the share window opens with a file selector so each finished clip can be dragged directly into Discord or another app.
 
-Groups default to original video quality without video re-encoding; these files can include up to two seconds of keyframe lead-in. Enable **limit each file's size** for automatic trimmed/compressed exports with a per-file MB cap. Actual byte limits are checked. The source recording project stays in the clip library as well. Missing selected sources produce an error rather than saving a different screen or silently including other audio.
+Groups default to original video quality without video re-encoding; these files can include up to two seconds of keyframe lead-in. Enable **limit each file's size** for automatic trimmed/compressed exports with a per-file MB cap. Actual byte limits are checked. The source recording project stays in the clip library as well. Missing video sources produce an error rather than saving a different screen. Unavailable selected app audio or mics are omitted with a notice so they do not block a monitor clip.
+
+Monitor-only clipping does not require selecting an application. The regular clip action uses the configured source when ready, then falls back to a recorded monitor if the selected app is unavailable. Group video choices stay exact. Stopped captures reconnect automatically, and stalled encoder processes are recovered without restarting healthy sources. Source rows show recording, warming, or reconnecting status. Local diagnostics are written to `%LOCALAPPDATA%/Noclip/data/logs/noclip.log`; these logs are not included in downloads or uploaded automatically.
 
 Previews and recordings use borderless capture. Each screen or application flashes a thin white border for one second when its recording starts, then the border disappears. The flash follows a moving window, does not take focus or intercept clicks, and is excluded from captured footage. Previewing alone does not flash. Windows' borderless-capture permission must be allowed; Noclip requests it through the Windows capture API.
 
@@ -91,7 +93,7 @@ cargo run
 cargo test
 cargo clippy --all-targets -- -D warnings
 cargo build --release
-./scripts/package.ps1 -BundleName Noclip-0.6.0
+./scripts/package.ps1 -BundleName Noclip-0.6.1
 ```
 
 Additional end-to-end checks:
@@ -108,6 +110,8 @@ cargo run -- --performance-ui-test
 cargo run -- --tray-test
 cargo run -- --auto-apps-test
 cargo run -- --groups-test
+cargo run -- --clip-recovery-test
+cargo run -- --monitor-ui-test
 ```
 
 `--self-test` checks legacy single-source exports, trim duration, byte limits, multiple/muted audio streams, and overwrite protection. `--capture-test` opens two dedicated windows with quiet test tones, records both video and audio sources into each replay, validates shared clocks and live frame feeds, then exports under a byte cap. `--editor-test` generates two offset video sources and two audio tracks, checks source selection/alignment, portrait sizing, strict file limits, original-video packet hashes, waveform generation, edit persistence, Windows file-drag payloads, and native video/audio playback. Tests write timestamped media and `PASS.txt` reports under `test-output`.

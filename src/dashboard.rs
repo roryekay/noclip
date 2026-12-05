@@ -28,6 +28,9 @@ mod auto_apps_test;
 pub use auto_apps_test::run as auto_apps_test;
 #[path = "group_ui.rs"]
 mod group_ui;
+#[path = "monitor_clip_test.rs"]
+mod monitor_clip_test;
+pub use monitor_clip_test::run as monitor_clip_test;
 
 /// Only one pending frame and one converted frame; scaling never blocks mouse input.
 struct PreviewConverter {
@@ -195,7 +198,7 @@ impl NoclipApp {
             transitioning: false,
             busy: false,
             status:
-                "Choose an application to preview. Check rec to include it in your replay buffer."
+                "Choose a screen or app to preview. Check rec to include it in your replay buffer."
                     .into(),
             error: None,
             encoder: String::new(),
@@ -719,17 +722,33 @@ impl NoclipApp {
         }
         if !self.active.contains(&id) {
             self.error = Some(
-                "That application is not being recorded. Check rec before starting the buffer."
+                "That screen or app is not ready yet. Capture is reconnecting; wait a few seconds and try again."
                     .into(),
             );
             return;
         }
         self.busy = true;
+        self.error = None;
+        crate::diagnostics::record("clip", &format!("Saving replay from {id}"));
         self.picker = false;
         let _ = self.backend.tx.send(Request::Save {
             source_id: id,
             selection: None,
         });
+    }
+    fn save_default_replay(&mut self) {
+        if let Some(source) = runtime::default_clip_source(
+            &self.sources,
+            &self.active,
+            &self.default_id,
+            &self.live_id,
+        ) {
+            self.save_replay(source.id.clone());
+        } else {
+            self.error = Some("No screen or app is producing a replay yet. Selected captures are reconnecting; try again after the buffer warms up.".into());
+            self.hidden = false;
+            self.native_window.restore();
+        }
     }
     fn show(&mut self, ctx: &egui::Context) {
         self.hidden = false;
@@ -770,17 +789,18 @@ impl NoclipApp {
         if self.busy {
             return;
         }
-        if self.settings.hotkey_picker || self.default_id.is_empty() {
+        if self.settings.hotkey_picker {
             self.picker = true;
             self.show(ctx);
         } else {
-            self.save_replay(self.default_id.clone());
+            self.save_default_replay();
         }
     }
     fn save_binding(&mut self, id: &str) {
         if self.busy || self.transitioning {
             return;
         }
+        self.error = None;
         let Some(binding) = self
             .settings
             .clip_bindings
@@ -805,7 +825,7 @@ impl NoclipApp {
                 let Some(source) = target.resolve(&self.sources, &self.active, &self.live_id)
                 else {
                     self.error = Some(format!(
-                        "{}: {} is not recording. Enable rec for it before clipping the group.",
+                        "{}: {} is not ready yet. Its capture is reconnecting; try again after the buffer warms up.",
                         binding.name,
                         target.label()
                     ));
@@ -857,9 +877,14 @@ impl NoclipApp {
             match event {
                 Event::Status(s) => self.status = s,
                 Event::Error(e) => {
+                    crate::diagnostics::record("error", &e);
+                    let saving = self.busy;
                     self.error = Some(e);
                     self.transitioning = false;
                     self.busy = false;
+                    if saving {
+                        self.show(ctx);
+                    }
                 }
                 Event::Started { encoder, sources } => {
                     self.last_foreground = 0;
@@ -868,9 +893,7 @@ impl NoclipApp {
                     self.recording = true;
                     self.transitioning = false;
                     self.started = Some(Instant::now());
-                    self.status =
-                        "Recording selected applications. Your hotkey saves the default app."
-                            .into();
+                    self.status = "Recording selected screens/apps. No application selection is required for monitor clips.".into();
                 }
                 Event::Stopped => {
                     self.microphone_status.clear();
@@ -879,8 +902,20 @@ impl NoclipApp {
                     self.transitioning = false;
                     self.status = "Recording stopped. Saved clips are kept below.".into();
                 }
-                Event::ActiveSources(sources) => self.active = sources,
+                Event::ActiveSources(sources) => {
+                    self.active = sources;
+                    if self.recording && self.active.is_empty() && !self.busy {
+                        self.status =
+                            "Captures are reconnecting. No replay video is ready yet.".into();
+                    } else if self.recording && !self.busy {
+                        self.status = format!(
+                            "{} video sources recording. Monitor-only clipping is ready.",
+                            self.active.len()
+                        );
+                    }
+                }
                 Event::Saved(clip) => {
+                    self.error = None;
                     let video_count = clip.video_tracks().len();
                     let audio_count = clip.audio.len();
                     self.clips.insert(0, *clip);
@@ -894,12 +929,21 @@ impl NoclipApp {
                     self.clips.insert(0, *clip);
                     self.clips_open = true;
                 }
-                Event::GroupReady(outputs) => {
+                Event::GroupReady { outputs, omitted } => {
+                    self.error = None;
                     self.status = format!(
                         "Group saved: {} ready-to-share MP4 files. Drag a file from the share window.",
                         outputs.len()
                     );
                     self.share_window = crate::share::ExportWindow::from_outputs(outputs, ctx);
+                    if !omitted.is_empty() {
+                        let notice = format!("Saved without unavailable {}.", omitted.join(", "));
+                        crate::diagnostics::record("clip-warning", &notice);
+                        self.status.push_str(&format!(" {notice}"));
+                        if let Some(window) = &mut self.share_window {
+                            window.set_notice(notice);
+                        }
+                    }
                     self.busy = false;
                 }
                 Event::JobDone => self.busy = false,
@@ -928,6 +972,12 @@ impl NoclipApp {
                 .collect();
             for id in pressed {
                 self.save_binding(&id);
+                if self.error.is_some() && !self.busy {
+                    if let Some(error) = &self.error {
+                        crate::diagnostics::record("clip-error", error);
+                    }
+                    self.show(ctx);
+                }
             }
         }
         while let Ok(event) = self.tray_events.try_recv() {
@@ -1233,6 +1283,15 @@ impl NoclipApp {
                 }
             });
             ui.add(egui::Label::new(RichText::new(&source.name).size(12.)).wrap());
+            if self.recording && self.selected.contains(&source.id) {
+                ui.small(if !self.active.contains(&source.id) {
+                    "reconnecting / not ready"
+                } else if self.backend.frame_for(&source.id).is_none() {
+                    "warming up"
+                } else {
+                    "recording"
+                });
+            }
             if viewing {
                 ui.horizontal(|ui| {
                     if source.id == self.default_id {
@@ -1633,7 +1692,7 @@ impl NoclipApp {
                 .on_hover_text("Save a synchronized replay with every armed video source")
                 .clicked()
             {
-                self.save_replay(self.default_id.clone());
+                self.save_default_replay();
             }
             self.keybind_button(ui);
         });
@@ -1643,7 +1702,7 @@ impl NoclipApp {
                 .iter()
                 .find(|s| s.id == self.live_id)
                 .map(|s| s.name.clone())
-                .unwrap_or_else(|| "application preview".into());
+                .unwrap_or_else(|| "screen / app preview".into());
             ui.add_sized(
                 [(ui.available_width() - 190.).max(60.), 32.],
                 egui::Label::new(title).truncate(),
@@ -1684,9 +1743,9 @@ impl NoclipApp {
             let text = if let Some(note) = &self.preview_note {
                 format!("preview unavailable\n{note}")
             } else if self.live_id.is_empty() {
-                "select an application\nto see what is being clipped".into()
+                "select a screen or app\nto preview what is being clipped".into()
             } else {
-                "opening application preview…".into()
+                "opening screen / app preview…".into()
             };
             painter.text(
                 rect.center(),

@@ -62,6 +62,27 @@ pub fn ui_fps(focused: bool, suspended: bool) -> u32 {
         15
     }
 }
+
+pub fn default_clip_source<'a>(
+    sources: &'a [Source],
+    active: &[String],
+    preferred: &str,
+    live: &str,
+) -> Option<&'a Source> {
+    let ready = |s: &&Source| active.contains(&s.id) && !matches!(s.kind, SourceKind::Audio { .. });
+    sources
+        .iter()
+        .filter(ready)
+        .find(|s| s.id == preferred)
+        .or_else(|| {
+            sources
+                .iter()
+                .filter(ready)
+                .find(|s| matches!(s.kind, SourceKind::Monitor { .. }))
+        })
+        .or_else(|| sources.iter().filter(ready).find(|s| s.id == live))
+        .or_else(|| sources.iter().find(ready))
+}
 pub fn repaint_interval(fps: u32) -> Duration {
     if fps == 0 {
         Duration::from_millis(200)
@@ -149,6 +170,33 @@ pub fn focused_source<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn regular_clip_uses_a_recorded_monitor_without_any_application() {
+        let screen = Source {
+            id: "screen".into(),
+            name: "Display 1".into(),
+            app: "Display 1".into(),
+            kind: SourceKind::Monitor {
+                index: 1,
+                device: "DISPLAY1".into(),
+            },
+            width: 1920,
+            height: 1080,
+        };
+        let sources = vec![screen];
+        assert_eq!(
+            default_clip_source(
+                &sources,
+                &["screen".into()],
+                "closed-app",
+                "unrecorded-preview"
+            )
+            .unwrap()
+            .id,
+            "screen"
+        );
+        assert!(default_clip_source(&sources, &[], "screen", "").is_none());
+    }
     #[test]
     fn focus_and_minimize_control_ui_rate() {
         assert_eq!(ui_fps(true, false), 60);

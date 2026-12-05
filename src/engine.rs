@@ -12,7 +12,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub enum Request {
@@ -54,7 +54,10 @@ pub enum Event {
     ActiveSources(Vec<String>),
     Saved(Box<Clip>),
     GroupLibrary(Box<Clip>),
-    GroupReady(Vec<(PathBuf, PathBuf)>),
+    GroupReady {
+        outputs: Vec<(PathBuf, PathBuf)>,
+        omitted: Vec<String>,
+    },
     JobDone,
     Microphones(Vec<audio::MicrophoneStatus>),
 }
@@ -109,6 +112,11 @@ pub struct RecordedAudio {
     pub ring: Ring,
     _worker: audio::AudioWorker,
 }
+impl RecordedAudio {
+    pub fn is_live(&self) -> bool {
+        !self._worker.is_finished()
+    }
+}
 pub struct Session {
     pub sources: Vec<RecordedSource>,
     pub audio: Vec<RecordedAudio>,
@@ -116,6 +124,11 @@ pub struct Session {
     pub ffmpeg: PathBuf,
     pub directory: PathBuf,
     encoder: String,
+    available: Vec<Source>,
+    selected: Vec<String>,
+    progress: HashMap<String, (u64, Instant)>,
+    retries: HashMap<String, (u32, Instant)>,
+    restarting: std::collections::HashSet<String>,
 }
 
 impl Session {
@@ -211,6 +224,11 @@ impl Session {
             ffmpeg,
             directory,
             encoder: encoder.clone(),
+            available: sources,
+            selected,
+            progress: HashMap::new(),
+            retries: HashMap::new(),
+            restarting: Default::default(),
         };
         session.sync_microphones(report)?;
         Ok((session, encoder))
@@ -223,6 +241,8 @@ impl Session {
         settings: Settings,
         report: Arc<dyn Fn(String) + Send + Sync>,
     ) -> Result<()> {
+        self.available = sources.to_vec();
+        self.selected = selected.to_vec();
         self.settings = settings;
         let desired: Vec<_> = sources
             .iter()
@@ -236,6 +256,7 @@ impl Session {
             if desired
                 .iter()
                 .any(|s| s.id == source.source.id && s.kind == source.source.kind)
+                && !self.restarting.contains(&source.source.id)
             {
                 self.sources.push(source);
             } else {
@@ -333,7 +354,69 @@ impl Session {
                 _worker: worker,
             });
         }
+        self.restarting.clear();
         Ok(())
+    }
+
+    pub fn maintain(&mut self, report: Arc<dyn Fn(String) + Send + Sync>) -> Result<bool> {
+        use std::sync::atomic::Ordering;
+        let now = Instant::now();
+        for source in &self.sources {
+            let id = &source.source.id;
+            let written = source.ring.frames_written.load(Ordering::Relaxed);
+            let progress = self.progress.entry(id.clone()).or_insert((written, now));
+            if progress.0 != written {
+                *progress = (written, now);
+                if written > source.profile.fps as u64 * 2 {
+                    self.retries.remove(id);
+                }
+            } else if source._worker.is_running()
+                && source.ring.encoder_started()
+                && now.duration_since(progress.1) > Duration::from_secs(8)
+            {
+                source._worker.stop.store(true, Ordering::Relaxed);
+                source.ring.terminate_encoder();
+                crate::diagnostics::record(
+                    "recovery",
+                    &format!(
+                        "{}: encoder stopped advancing; restarting its capture",
+                        source.source.app
+                    ),
+                );
+            }
+            if source._worker.is_finished()
+                && self.selected.contains(id)
+                && self
+                    .available
+                    .iter()
+                    .any(|s| &s.id == id && s.kind == source.source.kind)
+                && self.retries.get(id).is_none_or(|(_, next)| now >= *next)
+            {
+                let count = self
+                    .retries
+                    .get(id)
+                    .map_or(1, |(count, _)| count.saturating_add(1));
+                let delay = (2u64.saturating_pow(count.min(5))).min(30);
+                self.retries
+                    .insert(id.clone(), (count, now + Duration::from_secs(delay)));
+                self.restarting.insert(id.clone());
+                self.progress.remove(id);
+                crate::diagnostics::record(
+                    "recovery",
+                    &format!("Reconnecting {} (attempt {count})", source.source.app),
+                );
+            }
+        }
+        if self.restarting.is_empty() {
+            return Ok(false);
+        }
+        self.sync_sources(
+            &self.available.clone(),
+            &self.selected.clone(),
+            self.settings.clone(),
+            report,
+        )?;
+        Ok(true)
     }
 
     pub fn sync_microphones(&mut self, report: Arc<dyn Fn(String) + Send + Sync>) -> Result<()> {
@@ -459,6 +542,25 @@ fn backend(
     let mut session: Option<Session> = None;
     let mut last_active = Vec::<String>::new();
     loop {
+        if let Some(current) = session.as_mut() {
+            let sender = events.clone();
+            match current.maintain(Arc::new(move |error| {
+                crate::diagnostics::record("capture-error", &error);
+                let _ = sender.send(Event::Error(error));
+            })) {
+                Ok(true) => {
+                    *frames.lock().unwrap() = current
+                        .sources
+                        .iter()
+                        .map(|s| (s.source.id.clone(), s.ring.frames.clone()))
+                        .collect();
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    crate::diagnostics::record("recovery-error", &format!("{error:#}"));
+                }
+            }
+        }
         let request = match requests.recv_timeout(Duration::from_millis(250)) {
             Ok(request) => request,
             Err(RecvTimeoutError::Disconnected) => break,
@@ -468,18 +570,15 @@ fn backend(
                     let active: Vec<_> = current
                         .sources
                         .iter()
-                        .filter(|s| !s._worker.is_finished())
+                        .filter(|s| s._worker.is_running())
                         .map(|s| s.source.id.clone())
                         .collect();
                     if active != last_active {
                         let _ = events.send(Event::ActiveSources(active.clone()));
                         last_active = active.clone();
                     }
-                    if active.is_empty() && !current.settings.waits_for_apps() {
-                        session.take();
-                        frames.lock().unwrap().clear();
-                        let _ = events.send(Event::Stopped);
-                    }
+                    // Selected captures can temporarily close during a display
+                    // reset. Keep the session so maintenance can reconnect them.
                 }
                 continue;
             }
@@ -560,7 +659,7 @@ fn backend(
                     let active: Vec<_> = current
                         .sources
                         .iter()
-                        .filter(|s| !s._worker.is_finished())
+                        .filter(|s| s._worker.is_running())
                         .map(|s| s.source.id.clone())
                         .collect();
                     last_active = active.clone();
@@ -670,9 +769,10 @@ fn save_group(
     max_mb: Option<f64>,
     events: &Sender<Event>,
 ) -> Result<()> {
+    let omitted = crate::replay::unavailable_group_audio(session, tracks);
     let outputs = group_outputs(session, source_ids, tracks, name, max_mb, |clip| {
         let _ = events.send(Event::GroupLibrary(Box::new(clip.clone())));
     })?;
-    let _ = events.send(Event::GroupReady(outputs));
+    let _ = events.send(Event::GroupReady { outputs, omitted });
     Ok(())
 }

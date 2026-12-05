@@ -74,7 +74,9 @@ fn snapshot_sources(
     selection: Option<&ClipTracks>,
     subset: Option<&[String]>,
 ) -> Result<Clip> {
-    if let Some(selection) = selection {
+    if subset.is_none()
+        && let Some(selection) = selection
+    {
         for app in &selection.audio_apps {
             anyhow::ensure!(
                 session.audio.iter().any(|t| t.device_id.is_none()
@@ -250,6 +252,9 @@ fn snapshot_sources(
     // Freeze closed audio files before remuxing video, so rolling cleanup cannot remove them.
     let mut frozen_audio = Vec::new();
     for (index, track) in session.audio.iter().enumerate() {
+        if subset.is_some() && !track.is_live() {
+            continue;
+        }
         if selection.is_some_and(|s| !s.includes(&track.name, track.device_id.as_deref())) {
             continue;
         }
@@ -337,4 +342,35 @@ fn snapshot_sources(
     clip.save()?;
     let _ = fs::remove_dir(work);
     Ok(clip)
+}
+
+pub fn unavailable_group_audio(session: &Session, selection: &ClipTracks) -> Vec<String> {
+    let mut missing = vec![];
+    for app in &selection.audio_apps {
+        if !session.audio.iter().any(|t| {
+            t.is_live()
+                && t.device_id.is_none()
+                && &t.name == app
+                && t.ring.epoch.lock().unwrap().is_some()
+        }) {
+            missing.push(format!("audio for {app}"));
+        }
+    }
+    for mic in &selection.microphones {
+        if !session.audio.iter().any(|t| {
+            t.is_live()
+                && t.device_id.as_ref() == Some(mic)
+                && t.ring.epoch.lock().unwrap().is_some()
+        }) {
+            missing.push(format!(
+                "microphone {}",
+                session
+                    .settings
+                    .microphone_names
+                    .get(mic)
+                    .map_or(mic.as_str(), String::as_str)
+            ));
+        }
+    }
+    missing
 }

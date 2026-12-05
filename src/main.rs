@@ -3,6 +3,7 @@
 mod audio;
 mod branding;
 mod capture;
+mod diagnostics;
 mod discovery;
 mod editor;
 mod engine;
@@ -23,6 +24,12 @@ mod validation;
 
 fn main() -> anyhow::Result<()> {
     let arguments: Vec<String> = std::env::args().collect();
+    if arguments.iter().any(|a| a == "--monitor-ui-test") {
+        return ui::monitor_clip_test();
+    }
+    if arguments.iter().any(|a| a == "--clip-recovery-test") {
+        return validation::clip_recovery_test();
+    }
     if arguments.iter().any(|a| a == "--auto-apps-test") {
         return ui::auto_apps_test();
     }

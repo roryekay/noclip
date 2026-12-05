@@ -51,7 +51,7 @@ cargo clippy --all-targets --locked -- -D warnings
 To make the portable Windows ZIP using a local FFmpeg distribution:
 
 ```powershell
-./scripts/package.ps1 -FfmpegDirectory C:\ffmpeg\bin -BundleName Noclip-0.6.0
+./scripts/package.ps1 -FfmpegDirectory C:\ffmpeg\bin -BundleName Noclip-0.6.1
 ```
 
 The [user guide](docs/USER_GUIDE.md#develop) documents native capture, microphone, editor, group, and tray regression checks. These require an interactive Windows desktop and suitable capture/audio devices.
@@ -61,6 +61,8 @@ The [user guide](docs/USER_GUIDE.md#develop) documents native capture, microphon
 Clips default to **Videos/Noclip**. Settings live in **%APPDATA%/Noclip/config/settings.json**. Original source recordings remain in the clip library when you edit or export them.
 
 Each armed video source uses an independent encoder. Hardware, source count, and other system load affect performance. Protected content may be black, minimized source windows can freeze, and some exclusive-fullscreen games need display capture or borderless mode. Application audio is separated by process tree, rather than by browser tab.
+
+**Monitor-only clipping works without selecting an application.** Version 0.6.1 reconnects stopped captures and recovers stalled encoders. A closed game's audio or a disconnected mic no longer blocks a group video; the share window notes any unavailable audio that was omitted.
 
 ## Licenses
 

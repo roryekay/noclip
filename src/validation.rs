@@ -69,6 +69,128 @@ pub fn display_test() -> Result<()> {
     Ok(())
 }
 
+pub fn clip_recovery_test() -> Result<()> {
+    use crate::capture;
+    use std::sync::atomic::Ordering;
+    let root = test_root("clip-recovery")?;
+    let sources: Vec<_> = capture::enumerate()?
+        .into_iter()
+        .filter(|s| matches!(s.kind, crate::model::SourceKind::Monitor { .. }))
+        .take(2)
+        .collect();
+    anyhow::ensure!(
+        !sources.is_empty(),
+        "No monitors available for the monitor-only regression"
+    );
+    let ids: Vec<_> = sources.iter().map(|s| s.id.clone()).collect();
+    let settings = Settings {
+        output_dir: root.clone(),
+        fps: 30,
+        height: 480,
+        bitrate_mbps: 4,
+        replay_seconds: 10,
+        auto_record_new_apps: false,
+        ..Default::default()
+    };
+    let report: Arc<dyn Fn(String) + Send + Sync> =
+        Arc::new(|message| println!("Capture recovery: {message}"));
+    let (mut session, _) = Session::start(sources, ids.clone(), settings, report.clone())?;
+    let wait_ready = |session: &mut Session, old_epoch: Option<std::time::Instant>| -> Result<()> {
+        let began = std::time::Instant::now();
+        loop {
+            session.maintain(report.clone())?;
+            if session.sources.iter().any(|s| {
+                s.source.id == ids[0]
+                    && s._worker.is_running()
+                    && s.ring.frames_written.load(Ordering::Relaxed) >= 90
+                    && old_epoch
+                        .is_none_or(|old| s.ring.epoch.lock().unwrap().is_some_and(|now| now > old))
+            }) {
+                return Ok(());
+            }
+            anyhow::ensure!(
+                began.elapsed() < Duration::from_secs(20),
+                "Monitor did not recover and warm its replay buffer"
+            );
+            thread::sleep(Duration::from_millis(100));
+        }
+    };
+    wait_ready(&mut session, None)?;
+    let original = session
+        .sources
+        .iter()
+        .find(|s| s.source.id == ids[0])
+        .unwrap();
+    let epoch = original.ring.epoch.lock().unwrap().unwrap();
+    let untouched = session
+        .sources
+        .iter()
+        .find(|s| s.source.id != ids[0])
+        .map(|s| {
+            (
+                s.source.id.clone(),
+                s.ring.frames.clone(),
+                *s.ring.epoch.lock().unwrap(),
+            )
+        });
+    original._worker.stop.store(true, Ordering::Relaxed);
+    wait_ready(&mut session, Some(epoch))?;
+    if let Some((id, feed, epoch)) = untouched {
+        let source = session.sources.iter().find(|s| s.source.id == id).unwrap();
+        anyhow::ensure!(
+            Arc::ptr_eq(&feed, &source.ring.frames) && *source.ring.epoch.lock().unwrap() == epoch,
+            "Recovery restarted an unaffected monitor"
+        );
+    }
+    let current = session
+        .sources
+        .iter()
+        .find(|s| s.source.id == ids[0])
+        .unwrap();
+    let epoch = current.ring.epoch.lock().unwrap().unwrap();
+    anyhow::ensure!(
+        current.ring.terminate_encoder(),
+        "Could not inject the encoder failure"
+    );
+    wait_ready(&mut session, Some(epoch))?;
+    let clip = session.snapshot(&ids[0])?;
+    anyhow::ensure!(
+        clip.duration >= 2. && !clip.video_tracks().is_empty(),
+        "Monitor-only replay failed without an application selected"
+    );
+    let tracks = crate::model::ClipTracks {
+        audio_apps: vec!["not-running-game.exe".into()],
+        microphones: vec!["disconnected-mic".into()],
+        seconds: 3,
+    };
+    anyhow::ensure!(
+        crate::replay::unavailable_group_audio(&session, &tracks).len() == 2,
+        "Missing group inputs were not reported"
+    );
+    let outputs = crate::engine::group_outputs(
+        &session,
+        &ids[..1],
+        &tracks,
+        "monitor without game",
+        None,
+        |saved| {
+            assert!(saved.audio.is_empty());
+        },
+    )?;
+    anyhow::ensure!(
+        outputs.len() == 1
+            && outputs[0].0.is_file()
+            && audio_stream_count(&session.ffmpeg, &outputs[0].0)? == 0,
+        "Absent game audio/microphone blocked the monitor group clip"
+    );
+    fs::write(
+        root.join("PASS.txt"),
+        "PASS\nMonitor-only replay without an application selected\nStopped display capture automatically reconnected\nTerminated encoder automatically recovered\nUnaffected monitor feed/epoch preserved\nGroup monitor MP4 saved with absent game audio and disconnected mic\nMissing audio inputs reported without blocking video\n",
+    )?;
+    println!("PASS: {}", root.display());
+    Ok(())
+}
+
 pub fn border_test() -> Result<()> {
     let root = test_root("border")?;
     let source = crate::capture::enumerate()?

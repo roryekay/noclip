@@ -11,6 +11,7 @@ pub struct ExportWindow {
     error: Option<String>,
     outputs: Vec<(PathBuf, PathBuf)>,
     selected: usize,
+    notice: Option<String>,
 }
 impl ExportWindow {
     pub fn new(path: PathBuf, thumbnail: &Path, ctx: &egui::Context) -> Self {
@@ -30,6 +31,7 @@ impl ExportWindow {
             open: true,
             outputs: vec![(path.clone(), thumbnail.to_path_buf())],
             selected: 0,
+            notice: None,
             path,
             texture,
             bytes,
@@ -42,6 +44,9 @@ impl ExportWindow {
         let mut window = Self::new(path.clone(), thumbnail, ctx);
         window.outputs = outputs;
         Some(window)
+    }
+    pub fn set_notice(&mut self, notice: String) {
+        self.notice = Some(notice);
     }
     pub fn show(&mut self, ctx: &egui::Context) {
         if !self.open {
@@ -106,6 +111,9 @@ impl ExportWindow {
                     "{:.2} MB / saved on your PC",
                     self.bytes as f64 / 1_000_000.
                 ));
+                if let Some(notice) = &self.notice {
+                    ui.add(egui::Label::new(notice).wrap());
+                }
                 let (rect, response) = ui.allocate_exact_size(
                     Vec2::new(
                         ui.available_width(),

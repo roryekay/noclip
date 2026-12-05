@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.1 — 2026-12-05
+
+- Fixed regular clipping when monitors are recording but the selected/default application is absent or unavailable.
+- Automatically reconnect stopped screen/app captures with bounded retry backoff, without restarting healthy sources.
+- Detect encoders that stop advancing and terminate only Noclip's owned encoder process so capture can recover.
+- Bound capture shutdown so a blocked encoder stdin cannot freeze the backend and prevent future clips.
+- Save group monitor videos when selected game audio or microphones are unavailable; show which inputs were omitted.
+- Added per-source recording/warming/reconnecting status and persistent local diagnostic logs.
+
+Validation: 29 tests, including blocked encoder shutdown; native monitor-only clipping, display/encoder recovery, and all three UI save routes with no application target.
+
 ## 0.6.0 — 2026-12-05
 
 - Source groups with drag-and-drop, independent hotkeys, and per-file size limits.
