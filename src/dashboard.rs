@@ -747,6 +747,7 @@ impl NoclipApp {
         }
         self.busy = true;
         self.error = None;
+        self.notifications.clipping("saving your replay");
         crate::diagnostics::record("clip", &format!("Saving replay from {id}"));
         self.picker = false;
         let _ = self.backend.tx.send(Request::Save {
@@ -857,6 +858,8 @@ impl NoclipApp {
             }
             self.busy = true;
             self.status = format!("Saving group {} without opening the editor…", binding.name);
+            self.notifications
+                .clipping(&format!("saving {}", binding.name));
             let _ = self.backend.tx.send(Request::SaveGroup {
                 source_ids: ids,
                 tracks: binding.selected_tracks(),
@@ -878,6 +881,8 @@ impl NoclipApp {
         };
         self.busy = true;
         self.status = format!("Saving {} with only its selected tracks…", binding.name);
+        self.notifications
+            .clipping(&format!("saving {}", binding.name));
         let _ = self.backend.tx.send(Request::Save {
             source_id: source.id.clone(),
             selection: Some(binding.tracks),

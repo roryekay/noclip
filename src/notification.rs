@@ -21,6 +21,7 @@ const LIFETIME: Duration = Duration::from_secs(3);
 struct Notice {
     text: String,
     area: RECT,
+    persistent: bool,
 }
 
 pub struct Notifications {
@@ -35,6 +36,9 @@ impl Notifications {
     pub fn captured(&self, detail: &str) {
         self.send("clip captured", detail);
     }
+    pub fn clipping(&self, detail: &str) {
+        self.send("clipping...", detail);
+    }
     pub fn failed(&self, detail: &str) {
         self.send("clip failed", detail);
     }
@@ -45,6 +49,7 @@ impl Notifications {
                 let _ = self.tx.send(Notice {
                     text: format!("{title}\n{detail}"),
                     area,
+                    persistent: title == "clipping...",
                 });
             }
             Err(error) => crate::diagnostics::record("notification", &format!("{error:#}")),
@@ -158,6 +163,7 @@ fn register_class() -> Result<()> {
 struct Toast {
     window: HWND,
     expires: Instant,
+    persistent: bool,
 }
 impl Toast {
     fn new(notice: Notice) -> Result<Self> {
@@ -187,6 +193,7 @@ impl Toast {
         let toast = Self {
             window,
             expires: Instant::now() + LIFETIME,
+            persistent: notice.persistent,
         };
         unsafe {
             SetLayeredWindowAttributes(window, Default::default(), 255, LWA_ALPHA)?;
@@ -255,7 +262,7 @@ fn worker(rx: Receiver<Notice>) {
         }
         if let Some(window) = &toast {
             window.pump();
-            if Instant::now() >= window.expires {
+            if !window.persistent && Instant::now() >= window.expires {
                 toast.take();
             }
         }
@@ -268,6 +275,7 @@ pub fn validate() -> Result<()> {
     let toast = Toast::new(Notice {
         text: "clip captured\nnotification check".into(),
         area,
+        persistent: false,
     })?;
     let window = toast.window;
     toast.pump();
@@ -309,6 +317,50 @@ pub fn validate() -> Result<()> {
             "Notification changed foreground on exit"
         );
     }
+    let notices = Notifications::new();
+    let detail = format!("progress-check-{}", std::process::id());
+    let find = |title: &str| {
+        let title: Vec<u16> = format!("{title}\n{detail}")
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        unsafe { FindWindowW(w!("NOCLIP_CLIP_NOTIFICATION"), PCWSTR(title.as_ptr())).ok() }
+    };
+    notices.clipping(&detail);
+    let began = Instant::now();
+    while find("clipping...").is_none() && began.elapsed() < Duration::from_secs(2) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    anyhow::ensure!(
+        find("clipping...").is_some(),
+        "Clipping progress did not appear"
+    );
+    thread::sleep(LIFETIME + Duration::from_millis(200));
+    anyhow::ensure!(
+        find("clipping...").is_some(),
+        "Progress disappeared before capture completed"
+    );
+    notices.captured(&detail);
+    let began = Instant::now();
+    while find("clip captured").is_none() && began.elapsed() < Duration::from_secs(2) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    anyhow::ensure!(
+        find("clip captured").is_some() && find("clipping...").is_none(),
+        "Success did not replace clipping progress"
+    );
+    thread::sleep(LIFETIME + Duration::from_millis(200));
+    anyhow::ensure!(
+        find("clip captured").is_none(),
+        "Completed notification did not expire"
+    );
+    anyhow::ensure!(
+        unsafe { GetForegroundWindow() } == foreground,
+        "Progress/success notification changed focus"
+    );
+    println!(
+        "PASS: clipping progress persists until success replaces it; completed notice expires without focus changes"
+    );
     println!(
         "PASS: top-right clip notification; no focus/input capture; excluded from recordings; removed after three seconds"
     );

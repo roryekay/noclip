@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.0 — 2026-12-05
+
+- Show **clipping...** immediately after a clip request, keep it visible through saving, and replace it with success/failure without changing focus or recorder state.
+- Display every saved screen on a separate selectable timeline row for quick preview/export switching.
+- Give screen, app-audio, and mic tracks independent piece handles, cuts at the playhead, piece deletion, reset, and undo. Save those edits per source with migration of older projects.
+- Preview and export kept screen pieces in order, with independent audio trims/silence and synchronized audio across removed screen intervals. Preserve strict byte caps and manual original-quality saves.
+
+Validation: 32 tests, native progress-notice lifecycle/focus checks, real multi-piece video/audio exports with decoded silence/signal alignment and size-cap checks, editor layout render, and monitor clip routes while hidden/minimized/maximized.
+
 ## 0.7.0 — 2026-12-05
 
 - Add displays, applications, audio, and microphones through searchable **+** pickers. Only added sources are shown; **x** removes them from recording and groups. Source lists persist and existing armed choices migrate.

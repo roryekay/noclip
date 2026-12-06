@@ -5,6 +5,7 @@ mod branding;
 mod capture;
 mod diagnostics;
 mod discovery;
+mod edit_render;
 mod editor;
 mod engine;
 mod file_drag;

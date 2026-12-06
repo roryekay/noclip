@@ -22,7 +22,7 @@ Copy-Item -LiteralPath (Join-Path $projectDirectory 'CHANGELOG.md') -Destination
 $bundleDocs = Join-Path $bundleDirectory 'docs'
 New-Item -ItemType Directory -Force -Path (Join-Path $bundleDocs 'images') | Out-Null
 Copy-Item -LiteralPath (Join-Path $projectDirectory 'docs\USER_GUIDE.md') -Destination $bundleDocs
-foreach ($screenshot in @('recorder.png', 'sharing.png')) {
+foreach ($screenshot in @('recorder.png', 'sharing.png', 'editor.png')) {
     Copy-Item -LiteralPath (Join-Path $projectDirectory "docs\images\$screenshot") -Destination (Join-Path $bundleDocs 'images')
 }
 Copy-Item -LiteralPath (Join-Path $projectDirectory 'assets\Silkscreen-OFL.txt') -Destination $bundleDirectory

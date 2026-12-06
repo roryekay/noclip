@@ -24,7 +24,7 @@ Supported configuration: **64-bit Windows 11**, current graphics drivers, and an
 - Create named **groups** by dragging source handles into them; give each group its own hotkey.
 - Save a separate, ready-to-share MP4 for each screen/app in a group, with only that group's selected audio and mics. The editor stays closed.
 - Set an optional MB limit per exported file, then drag the finished clip directly into Discord or another app.
-- Trim clips in a separate editor, choose a screen and audio tracks, and export original, portrait, or square video.
+- Edit each screen, application audio, and mic on its own timeline row, with independent drag trims, cuts, piece deletion, and undo. Choose the screen to export; edited audio stays synchronized.
 - Remember added apps' recording, audio, mute, and quality choices when they reopen.
 - Optionally launch in the tray with Windows and start recording automatically.
 
@@ -53,7 +53,7 @@ cargo clippy --all-targets --locked -- -D warnings
 To make the portable Windows ZIP using a local FFmpeg distribution:
 
 ```powershell
-./scripts/package.ps1 -FfmpegDirectory C:\ffmpeg\bin -BundleName Noclip-0.7.0
+./scripts/package.ps1 -FfmpegDirectory C:\ffmpeg\bin -BundleName Noclip-0.8.0
 ```
 
 The [user guide](docs/USER_GUIDE.md#develop) documents native capture, microphone, editor, group, and tray regression checks. These require an interactive Windows desktop and suitable capture/audio devices.
@@ -71,3 +71,5 @@ Each armed video source uses an independent encoder. Hardware, source count, and
 Noclip's code is [MIT-licensed](LICENSE). The portable release includes external FFmpeg tools and third-party runtime/font components with their own licenses. Retain the included notices; see [THIRD_PARTY.md](THIRD_PARTY.md) for build identity and corresponding-source information.
 
 Replay timing uses real capture timestamps. A temporary encoder slowdown can reduce delivered FPS while keeping the requested resolution/bitrate and the replay history intact. A full requested buffer must be available before saving; warm-up is reported instead of silently producing a shorter clip. New groups use the global replay length by default.
+
+**Clip status:** pressing clip shows **clipping...** immediately; it stays until **clip captured** confirms saving succeeded, or **clip failed** reports an error. Notices preserve the current app/window state.

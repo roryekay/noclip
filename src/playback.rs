@@ -159,6 +159,7 @@ pub struct PlaybackSpec {
     pub info: media::MediaInfo,
     pub audio: Vec<AudioTrack>,
     pub gains: Vec<f32>,
+    pub audio_edits: Vec<crate::model::TrackEdit>,
     pub position: f64,
     pub end: f64,
     pub muted: bool,
@@ -243,6 +244,7 @@ impl Playback {
                 ffmpeg,
                 &spec.audio,
                 &spec.gains,
+                &spec.audio_edits,
                 spec.position,
                 spec.end,
                 error.clone(),
@@ -319,6 +321,7 @@ impl AudioPlayback {
         ffmpeg: &Path,
         tracks: &[AudioTrack],
         gains: &[f32],
+        edits: &[crate::model::TrackEdit],
         start: f64,
         end: f64,
         error: Arc<Mutex<Option<String>>>,
@@ -346,7 +349,11 @@ impl AudioPlayback {
         let mut graph = String::new();
         for (i, (original, _)) in selected.iter().enumerate() {
             graph.push_str(&format!(
-                "[{i}:a]volume={}[a{i}];",
+                "[{i}:a]{}volume={}[a{i}];",
+                edits.get(*original).map_or(String::new(), |edit| format!(
+                    "{},",
+                    crate::edit_render::audio_gate(edit, start)
+                )),
                 gains.get(*original).copied().unwrap_or(1.)
             ));
         }

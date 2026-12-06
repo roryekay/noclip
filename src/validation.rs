@@ -1377,6 +1377,7 @@ pub fn editor_test() -> Result<()> {
     let player = Playback::start(
         &ffmpeg,
         PlaybackSpec {
+            audio_edits: vec![],
             video: selected.clone(),
             info: media::info(&ffmpeg, &selected.file)?,
             audio: clip.audio.clone(),
@@ -1406,6 +1407,7 @@ pub fn editor_test() -> Result<()> {
     let audio_player = Playback::start(
         &ffmpeg,
         PlaybackSpec {
+            audio_edits: vec![],
             video: selected.clone(),
             info: media::info(&ffmpeg, &selected.file)?,
             audio: clip.audio.clone(),
@@ -1429,6 +1431,7 @@ pub fn editor_test() -> Result<()> {
         audio_player.rendered_audio_frames()
     );
     drop(audio_player);
+    validate_track_edits(&ffmpeg, &clip, &root)?;
     project.video_index = 0;
     project.start = 1.25;
     project.end = 6.75;
@@ -1450,5 +1453,114 @@ pub fn editor_test() -> Result<()> {
         "PASS\nTwo video sources with different start offsets\nSelected-source preview and export alignment\nStrict 700000-byte export cap\nPortrait 270x480 canvas\nOriginal-quality saves preserve exact video packet hashes\nAudio waveform generation\nEdit project source/audio/trim persistence\nSource removal persists and keeps one usable screen\nOriginal recording unchanged\nWindows file drag data object advertises a real file\nInline video playback renders and finishes\nSelected audio renders through the native Windows audio device\n",
     )?;
     println!("PASS: {}", root.display());
+    Ok(())
+}
+
+fn validate_track_edits(
+    ffmpeg: &std::path::Path,
+    clip: &Clip,
+    root: &std::path::Path,
+) -> Result<()> {
+    use crate::model::{EditProject, EditSegment, TrackEdit};
+    let mut project = EditProject::for_clip(clip);
+    project.removed_videos.clear();
+    project.video_index = 1;
+    project.video_edits[0] = TrackEdit::single(0., 8.);
+    project.video_edits[1] = TrackEdit {
+        segments: vec![
+            EditSegment {
+                start: 0.5,
+                end: 2.,
+            },
+            EditSegment {
+                start: 4.,
+                end: 6.5,
+            },
+        ],
+    };
+    project.audio_edits[0] = TrackEdit::single(1., 5.);
+    project.audio_edits[1] = TrackEdit { segments: vec![] };
+    project.gains = vec![1., 1.];
+    project.separate_tracks = true;
+    project.height = 360;
+    project.fps = 30;
+    project.max_mb = Some(0.6);
+    project.sync_video_range();
+    project.save(clip)?;
+    let restored = EditProject::for_clip(clip);
+    anyhow::ensure!(
+        restored.video_edits == project.video_edits && restored.audio_edits == project.audio_edits,
+        "Independent cuts and trims did not persist"
+    );
+    let output = root.join("independent-track-cuts.mp4");
+    crate::edit_render::export(ffmpeg, clip, &restored, &output, |s| println!("{s}"))?;
+    anyhow::ensure!(
+        (media::duration(ffmpeg, &output)? - 4.).abs() < 0.12
+            && fs::metadata(&output)?.len() <= 600_000,
+        "Edited duration or export size is incorrect"
+    );
+    anyhow::ensure!(
+        audio_stream_count(ffmpeg, &output)? == 2,
+        "Independent audio tracks were lost"
+    );
+    let rms = |track: usize, start: f64| -> Result<f64> {
+        let bytes = media::command(ffmpeg)
+            .args(["-v", "error", "-i"])
+            .arg(&output)
+            .args([
+                "-map",
+                &format!("0:a:{track}"),
+                "-ss",
+                &start.to_string(),
+                "-t",
+                "0.18",
+                "-ac",
+                "1",
+                "-ar",
+                "48000",
+                "-f",
+                "f32le",
+                "pipe:1",
+            ])
+            .output()?;
+        anyhow::ensure!(
+            bytes.status.success() && !bytes.stdout.is_empty(),
+            "Could not decode edited audio"
+        );
+        let sum: f64 = bytes
+            .stdout
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b) as f64)
+            .map(|s| s * s)
+            .sum();
+        Ok((sum / (bytes.stdout.len() / 4) as f64).sqrt())
+    };
+    anyhow::ensure!(
+        rms(0, 0.1)? < 0.003
+            && rms(0, 0.7)? > 0.03
+            && rms(0, 2.0)? > 0.03
+            && rms(0, 3.4)? < 0.003
+            && rms(1, 1.)? < 0.003,
+        "Audio trims/gaps shifted or leaked across video cuts"
+    );
+    let video = crate::model::VideoTrack {
+        file: output,
+        offset: 0.,
+        ..clip.video_track(1)?
+    };
+    for position in [0.1, 2.1] {
+        let frame = crate::playback::still(ffmpeg, &video, position)?;
+        let center = ((frame.height / 2 * frame.width + frame.width / 2) * 4) as usize;
+        anyhow::ensure!(
+            frame.rgba[center + 2] > 200 && frame.rgba[center] < 30,
+            "Cut export used the wrong screen or source offset"
+        );
+    }
+    fs::write(
+        root.join("track-edits-PASS.txt"),
+        "PASS\nIndependent video and audio edits persist\nCuts join the selected screen's pieces into a four-second export\nAudio retains source sync and silence across trims and video cuts\nOther screen unchanged\n600000-byte cap retained\n",
+    )?;
     Ok(())
 }

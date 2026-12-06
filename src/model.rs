@@ -507,6 +507,58 @@ pub enum Canvas {
     Square,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EditSegment {
+    pub start: f64,
+    pub end: f64,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TrackEdit {
+    pub segments: Vec<EditSegment>,
+}
+impl TrackEdit {
+    pub fn single(start: f64, end: f64) -> Self {
+        Self {
+            segments: vec![EditSegment { start, end }],
+        }
+    }
+    pub fn duration(&self) -> f64 {
+        self.segments.iter().map(|s| s.end - s.start).sum()
+    }
+    pub fn split(&mut self, time: f64) -> Option<usize> {
+        let index = self
+            .segments
+            .iter()
+            .position(|s| time >= s.start + 0.05 && time <= s.end - 0.05)?;
+        let end = self.segments[index].end;
+        self.segments[index].end = time;
+        self.segments
+            .insert(index + 1, EditSegment { start: time, end });
+        Some(index + 1)
+    }
+    pub fn normalize(&mut self, duration: f64) {
+        self.segments
+            .retain(|s| s.start.is_finite() && s.end.is_finite());
+        self.segments.sort_by(|a, b| a.start.total_cmp(&b.start));
+        let mut previous = 0_f64;
+        self.segments.retain_mut(|s| {
+            s.start = s.start.clamp(previous, duration);
+            s.end = s.end.clamp(s.start, duration);
+            if s.end - s.start < 0.05 {
+                false
+            } else {
+                previous = s.end;
+                true
+            }
+        });
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EditTrack {
+    Video(usize),
+    Audio(usize),
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EditProject {
@@ -523,6 +575,8 @@ pub struct EditProject {
     pub max_mb: Option<f64>,
     pub separate_tracks: bool,
     pub last_output: Option<PathBuf>,
+    pub video_edits: Vec<TrackEdit>,
+    pub audio_edits: Vec<TrackEdit>,
 }
 impl Default for EditProject {
     fn default() -> Self {
@@ -540,6 +594,8 @@ impl Default for EditProject {
             max_mb: Some(10.),
             separate_tracks: false,
             last_output: None,
+            video_edits: vec![],
+            audio_edits: vec![],
         }
     }
 }
@@ -581,6 +637,24 @@ impl EditProject {
         project.end = project
             .end
             .clamp((project.start + 0.05).min(clip.duration), clip.duration);
+        project
+            .video_edits
+            .resize_with(count, || TrackEdit::single(project.start, project.end));
+        project.video_edits.truncate(count);
+        for edit in &mut project.video_edits {
+            edit.normalize(clip.duration);
+            if edit.segments.is_empty() {
+                *edit = TrackEdit::single(0., clip.duration);
+            }
+        }
+        project
+            .audio_edits
+            .resize_with(clip.audio.len(), || TrackEdit::single(0., clip.duration));
+        project.audio_edits.truncate(clip.audio.len());
+        for edit in &mut project.audio_edits {
+            edit.normalize(clip.duration);
+        }
+        project.sync_video_range();
         project.gains.resize(clip.audio.len(), 1.);
         project.gains.truncate(clip.audio.len());
         for gain in &mut project.gains {
@@ -602,11 +676,43 @@ impl EditProject {
         project
     }
     pub fn save(&self, clip: &Clip) -> anyhow::Result<()> {
+        let mut saved = self.clone();
+        // Preserve callers and old edit.json files that use the original range.
+        if let Some(edit) = saved.video_edits.get_mut(saved.video_index) {
+            let span = edit
+                .segments
+                .first()
+                .zip(edit.segments.last())
+                .map(|(a, b)| (a.start, b.end));
+            if span != Some((saved.start, saved.end)) {
+                *edit = TrackEdit::single(saved.start, saved.end);
+            }
+        }
         let destination = clip.manifest.with_file_name("edit.json");
         let temporary = destination.with_extension("json.tmp");
-        std::fs::write(&temporary, serde_json::to_vec_pretty(self)?)?;
+        std::fs::write(&temporary, serde_json::to_vec_pretty(&saved)?)?;
         std::fs::rename(temporary, destination)?;
         Ok(())
+    }
+    pub fn edit(&self, track: EditTrack) -> &TrackEdit {
+        match track {
+            EditTrack::Video(i) => &self.video_edits[i],
+            EditTrack::Audio(i) => &self.audio_edits[i],
+        }
+    }
+    pub fn edit_mut(&mut self, track: EditTrack) -> &mut TrackEdit {
+        match track {
+            EditTrack::Video(i) => &mut self.video_edits[i],
+            EditTrack::Audio(i) => &mut self.audio_edits[i],
+        }
+    }
+    pub fn sync_video_range(&mut self) {
+        if let Some(edit) = self.video_edits.get(self.video_index)
+            && let (Some(first), Some(last)) = (edit.segments.first(), edit.segments.last())
+        {
+            self.start = first.start;
+            self.end = last.end;
+        }
     }
     /// Remove from the edit without deleting any recorded media. Keep one usable source.
     pub fn remove_video(&mut self, index: usize, count: usize) -> bool {
@@ -721,6 +827,61 @@ pub fn display_clip_name(clip: &Clip) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cuts_and_trims_are_independent_for_every_screen_and_audio_track() {
+        let mut screens = [TrackEdit::single(0., 60.), TrackEdit::single(0., 60.)];
+        let mut microphone = TrackEdit::single(0., 60.);
+        assert_eq!(screens[0].split(20.), Some(1));
+        assert_eq!(screens[0].split(35.), Some(2));
+        screens[0].segments.remove(1);
+        screens[0].segments[0].start = 5.;
+        assert_eq!(screens[0].duration(), 40.);
+        assert_eq!(screens[1], TrackEdit::single(0., 60.));
+        assert_eq!(microphone.split(10.), Some(1));
+        microphone.segments.remove(0);
+        assert_eq!(microphone.duration(), 50.);
+        assert_eq!(screens[0].duration(), 40.);
+        assert!(screens[1].split(0.).is_none());
+        assert!(screens[1].split(59.99).is_none());
+        let saved = serde_json::to_vec(&screens).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Vec<TrackEdit>>(&saved).unwrap(),
+            screens
+        );
+    }
+    #[test]
+    fn malformed_track_ranges_are_clamped_without_overlap() {
+        let mut edit = TrackEdit {
+            segments: vec![
+                EditSegment {
+                    start: 5.,
+                    end: 80.,
+                },
+                EditSegment {
+                    start: -2.,
+                    end: 10.,
+                },
+                EditSegment {
+                    start: f64::NAN,
+                    end: 2.,
+                },
+            ],
+        };
+        edit.normalize(60.);
+        assert_eq!(
+            edit.segments,
+            vec![
+                EditSegment {
+                    start: 0.,
+                    end: 10.
+                },
+                EditSegment {
+                    start: 10.,
+                    end: 60.
+                }
+            ]
+        );
+    }
     #[test]
     fn group_members_remember_device_ids_and_exact_audio_choices() {
         let mut group = ClipBinding {
