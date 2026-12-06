@@ -48,23 +48,6 @@ impl NoclipApp {
                 Err(error) => self.error = Some(error),
             }
         }
-        let title = format!(
-            "view clips {} / {} saved",
-            if self.clips_open { "^" } else { "v" },
-            self.clips.len()
-        );
-        if ui
-            .add_sized(
-                [ui.available_width(), 44.],
-                egui::Button::new(RichText::new(title).size(20.)),
-            )
-            .clicked()
-        {
-            self.clips_open = !self.clips_open;
-        }
-        if !self.clips_open {
-            return;
-        }
         ui.horizontal_wrapped(|ui| {
             if ui.small_button("open clips folder").clicked() {
                 open_folder(&self.settings.output_dir.join("Clips"));

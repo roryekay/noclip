@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.1 — 2026-12-05
+
+- Hide closed added applications and application-audio rows without removing their saved choices. Show them again automatically when their app returns, including changed window titles and process IDs.
+- Keep the saved clip grid visible below the preview; remove the view clips/collapse bar.
+
+Validation: 32 tests, clippy, source close/reopen visibility checks with saved settings retained, and native clip-grid rendering.
+
 ## 0.8.0 — 2026-12-05
 
 - Show **clipping...** immediately after a clip request, keep it visible through saving, and replace it with success/failure without changing focus or recorder state.

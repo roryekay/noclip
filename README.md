@@ -20,7 +20,7 @@ Supported configuration: **64-bit Windows 11**, current graphics drivers, and an
 - Record selected displays and application windows into a rolling replay buffer.
 - Keep application audio and multiple microphones as independent tracks.
 - Add displays, applications, application audio, and microphones with each section's **+** button. Only added sources appear in the sidebar.
-- Browse **view clips** vertically and use each card's trash icon to move a recording to Windows Recycle Bin.
+- Browse the always-visible saved clips vertically and use each card's trash icon to move a recording to Windows Recycle Bin.
 - Create named **groups** by dragging source handles into them; give each group its own hotkey.
 - Save a separate, ready-to-share MP4 for each screen/app in a group, with only that group's selected audio and mics. The editor stays closed.
 - Set an optional MB limit per exported file, then drag the finished clip directly into Discord or another app.
@@ -34,7 +34,7 @@ Supported configuration: **64-bit Windows 11**, current graphics drivers, and an
 
 Expand **groups → + new group**. Drag the **::** handles beside displays, apps, application audio, and microphone inputs into the group, or use **+ add source**. Give it a name and click its key button to set a shortcut.
 
-The shortcut saves **one video per selected screen/app** and mixes only the chosen audio/mics into each file. A small **clip captured** notice confirms success without changing Noclip's window state or taking focus. Open **clips → share last group**, choose the file from the dropdown, and drag its tile into another app. Groups default to original video quality; enable **limit each file's size** for automatic compression.
+The shortcut saves **one video per selected screen/app** and mixes only the chosen audio/mics into each file. A small **clip captured** notice confirms success without changing Noclip's window state or taking focus. Open **share last group** below the preview, choose the file from the dropdown, and drag its tile into another app. Groups default to original video quality; enable **limit each file's size** for automatic compression.
 
 ![Ready-to-share group clips](docs/images/sharing.png)
 
@@ -53,7 +53,7 @@ cargo clippy --all-targets --locked -- -D warnings
 To make the portable Windows ZIP using a local FFmpeg distribution:
 
 ```powershell
-./scripts/package.ps1 -FfmpegDirectory C:\ffmpeg\bin -BundleName Noclip-0.8.0
+./scripts/package.ps1 -FfmpegDirectory C:\ffmpeg\bin -BundleName Noclip-0.8.1
 ```
 
 The [user guide](docs/USER_GUIDE.md#develop) documents native capture, microphone, editor, group, and tray regression checks. These require an interactive Windows desktop and suitable capture/audio devices.
@@ -73,3 +73,5 @@ Noclip's code is [MIT-licensed](LICENSE). The portable release includes external
 Replay timing uses real capture timestamps. A temporary encoder slowdown can reduce delivered FPS while keeping the requested resolution/bitrate and the replay history intact. A full requested buffer must be available before saving; warm-up is reported instead of silently producing a shorter clip. New groups use the global replay length by default.
 
 **Clip status:** pressing clip shows **clipping...** immediately; it stays until **clip captured** confirms saving succeeded, or **clip failed** reports an error. Notices preserve the current app/window state.
+
+Added applications and application audio are shown only while the app is open. Closing an app hides its rows without forgetting its recording/audio/mute/quality choices; its remembered rows return when it reopens. The saved clip grid stays visible without a view/collapse button.

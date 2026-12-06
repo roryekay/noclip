@@ -9,6 +9,19 @@ fn category(source: &GroupSource) -> u8 {
     }
 }
 
+fn entry_is_visible(entry: &GroupSource, sources: &[Source], preferred: &str) -> bool {
+    match entry {
+        GroupSource::Video(target @ VideoTarget::Application { .. }) => {
+            let available: Vec<_> = sources.iter().map(|s| s.id.clone()).collect();
+            target.resolve(sources, &available, preferred).is_some()
+        }
+        GroupSource::Audio { app } => sources.iter().any(|s| {
+            !matches!(s.kind, SourceKind::Monitor { .. }) && s.app.eq_ignore_ascii_case(app)
+        }),
+        _ => true,
+    }
+}
+
 impl NoclipApp {
     pub(super) fn source_candidates(&self) -> Vec<GroupSource> {
         let mut choices: Vec<_> = self
@@ -191,11 +204,22 @@ impl NoclipApp {
                 .settings
                 .added_sources
                 .iter()
-                .filter(|s| category(s) == kind as u8)
+                .filter(|s| {
+                    category(s) == kind as u8 && entry_is_visible(s, &self.sources, &self.live_id)
+                })
                 .cloned()
                 .collect();
             if entries.is_empty() {
-                ui.small("Press + to add a source.");
+                let remembered = self
+                    .settings
+                    .added_sources
+                    .iter()
+                    .any(|s| category(s) == kind as u8);
+                ui.small(if remembered && (kind == 1 || kind == 2) {
+                    "No added apps are open. They return here when opened."
+                } else {
+                    "Press + to add a source."
+                });
             }
             for entry in entries {
                 ui.push_id(format!("added-{entry:?}"), |ui| {
@@ -341,8 +365,45 @@ impl NoclipApp {
             restored.added_sources.len() == 4 && self.added_video_ids().len() == 2,
             "Added sources did not persist or unadded sources leaked into list"
         );
+        let app_entries: Vec<_> = self
+            .settings
+            .added_sources
+            .iter()
+            .filter(|s| matches!(category(s), 1 | 2))
+            .cloned()
+            .collect();
+        let closed: Vec<_> = self
+            .sources
+            .iter()
+            .filter(|s| matches!(s.kind, SourceKind::Monitor { .. }))
+            .cloned()
+            .collect();
+        anyhow::ensure!(
+            app_entries
+                .iter()
+                .all(|s| !entry_is_visible(s, &closed, "")),
+            "Closed applications/audio remained visible"
+        );
+        let mut reopened = self.sources.clone();
+        for source in &mut reopened {
+            if let SourceKind::Window { hwnd, pid } = &mut source.kind {
+                *hwnd += 1000;
+                *pid += 1000;
+                source.id = format!("reopened-{hwnd}");
+                source.name = "reopened window with a new title".into();
+            }
+        }
+        anyhow::ensure!(
+            app_entries
+                .iter()
+                .all(|s| entry_is_visible(s, &reopened, "")),
+            "Remembered application/audio did not reappear on reopen"
+        );
+        anyhow::ensure!(
+            serde_json::to_vec(&self.settings)? == saved,
+            "Hiding closed apps changed remembered settings"
+        );
         self.groups_open = false;
-        self.clips_open = true;
         self.settings.preview_height = 180.;
         let thumbnail = self.settings.output_dir.join("fixture-thumbnail.png");
         image::RgbImage::from_pixel(320, 180, image::Rgb([35, 35, 35])).save(&thumbnail)?;

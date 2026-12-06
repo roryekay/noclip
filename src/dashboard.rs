@@ -104,7 +104,6 @@ pub struct NoclipApp {
     live_id: String,
     settings_open: bool,
     groups_open: bool,
-    clips_open: bool,
     source_options: Option<String>,
     search: String,
     source_picker: Option<u8>,
@@ -203,7 +202,6 @@ impl NoclipApp {
             live_id: String::new(),
             settings_open: false,
             groups_open: true,
-            clips_open: false,
             source_options: None,
             search: String::new(),
             source_picker: None,
@@ -946,12 +944,10 @@ impl NoclipApp {
                     self.status = format!(
                         "Clip saved: {video_count} video / {audio_count} audio tracks. Click its thumbnail to edit."
                     );
-                    self.clips_open = true;
                     self.notifications.captured("saved to your clip library");
                 }
                 Event::GroupLibrary(clip) => {
                     self.clips.insert(0, *clip);
-                    self.clips_open = true;
                 }
                 Event::GroupReady { outputs, omitted } => {
                     self.error = None;
@@ -1672,7 +1668,7 @@ impl NoclipApp {
             }
             ui.small("Drag the preview's bottom-right corner to resize.");
         });
-        let reserved = if self.clips_open { 380. } else { 90. };
+        let reserved = 380.;
         let size = Vec2::new(
             if self.settings.preview_width > 0. {
                 self.settings.preview_width.clamp(240., 16384.)
