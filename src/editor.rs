@@ -23,7 +23,7 @@ const BLACK: Color32 = Color32::BLACK;
 enum JobEvent {
     Loaded(Vec<media::MediaInfo>, Vec<Vec<f32>>),
     Status(String),
-    Saved(PathBuf),
+    Saved { path: PathBuf, signature: String },
     Error(String),
 }
 #[derive(Clone, Copy)]
@@ -62,7 +62,8 @@ pub struct ClipEditor {
     selected_track: EditTrack,
     selected_piece: usize,
     track_drags: std::collections::HashMap<(EditTrack, usize), Option<TimelineDrag>>,
-    undo_edits: Vec<(EditTrack, TrackEdit)>,
+    linked_drags: std::collections::HashSet<(EditTrack, usize)>,
+    undo_edits: Vec<Vec<(EditTrack, TrackEdit)>>,
     playing_piece: usize,
     solo_before: Option<(usize, Vec<f32>)>,
     preview_muted: bool,
@@ -160,6 +161,7 @@ impl ClipEditor {
             rx,
             selected_piece: 0,
             track_drags: Default::default(),
+            linked_drags: Default::default(),
             undo_edits: vec![],
             playing_piece: 0,
             solo_before: None,
@@ -286,7 +288,10 @@ impl ClipEditor {
                     self.metadata_ready = true;
                 }
                 JobEvent::Status(status) => self.status = status,
-                JobEvent::Saved(path) => {
+                JobEvent::Saved { path, signature } => {
+                    if let Err(error) = self.project.remember_output(signature, &path) {
+                        crate::diagnostics::record("export-cache", &format!("{error:#}"));
+                    }
                     self.completed_output = Some(path.clone());
                     self.project.last_output = Some(path);
                     self.busy = false;
@@ -845,6 +850,16 @@ impl ClipEditor {
     }
 
     fn start_save(&mut self, original: bool) {
+        if self.busy || self.reopen_cached_export(original) {
+            return;
+        }
+        let signature = match self.project.render_signature(&self.clip, original) {
+            Ok(signature) => signature,
+            Err(error) => {
+                self.error = Some(format!("Could not read recording sources: {error:#}"));
+                return;
+            }
+        };
         if !original && let Some(max) = self.project.max_mb {
             let tracks = self.project.gains.iter().filter(|g| **g > 0.).count();
             if let Err(error) = media::video_budget(
@@ -908,10 +923,22 @@ impl ClipEditor {
                 })
             };
             let _ = tx.send(match result {
-                Ok(path) => JobEvent::Saved(path),
+                Ok(path) => JobEvent::Saved { path, signature },
                 Err(e) => JobEvent::Error(format!("Save: {e:#}")),
             });
         });
+    }
+
+    pub(crate) fn reopen_cached_export(&mut self, original: bool) -> bool {
+        let Some(path) = self.project.cached_output(&self.clip, original) else {
+            return false;
+        };
+        self.project.last_output = Some(path.clone());
+        self.completed_output = Some(path);
+        self.error = None;
+        self.status = "Export already ready. Reopening the share window.".into();
+        self.save_project();
+        true
     }
 
     fn preview(&mut self, ui: &mut egui::Ui) {
@@ -1092,7 +1119,7 @@ fn trim_interaction(
             }
             result.changed = before != (*start, *end);
         }
-    } else if response.clicked()
+    } else if (response.clicked() || response.secondary_clicked())
         && let Some(pointer) = response.interact_pointer_pos()
     {
         result.seek = Some(time_at(pointer.x));
@@ -1358,11 +1385,14 @@ mod tests {
             rect
         }
         fn drag(&mut self, from: Pos2, to: Pos2) {
+            self.drag_by(from, to, egui::PointerButton::Primary);
+        }
+        fn drag_by(&mut self, from: Pos2, to: Pos2, button: egui::PointerButton) {
             self.frame(vec![
                 egui::Event::PointerMoved(from),
                 egui::Event::PointerButton {
                     pos: from,
-                    button: egui::PointerButton::Primary,
+                    button,
                     pressed: true,
                     modifiers: egui::Modifiers::default(),
                 },
@@ -1370,11 +1400,24 @@ mod tests {
             self.frame(vec![egui::Event::PointerMoved(to)]);
             self.frame(vec![egui::Event::PointerButton {
                 pos: to,
-                button: egui::PointerButton::Primary,
+                button,
                 pressed: false,
                 modifiers: egui::Modifiers::default(),
             }]);
         }
+    }
+    #[test]
+    fn secondary_drag_uses_the_same_precise_trim_handles() {
+        let mut h = TrimHarness::new();
+        let rect = h.frame(vec![]);
+        h.drag_by(
+            egui::pos2(rect.left() + 8., rect.center().y),
+            egui::pos2(rect.left() + 240., rect.center().y),
+            egui::PointerButton::Secondary,
+        );
+        assert!((h.start - 3.).abs() < 0.01);
+        assert_eq!(h.end, 10.);
+        assert!(h.drag.is_none());
     }
     #[test]
     fn fast_edge_drags_trim_instead_of_scrubbing() {

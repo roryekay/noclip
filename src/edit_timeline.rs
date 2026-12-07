@@ -19,7 +19,20 @@ impl ClipEditor {
     }
     fn remember_edit(&mut self, track: EditTrack) {
         self.undo_edits
-            .push((track, self.project.edit(track).clone()));
+            .push(vec![(track, self.project.edit(track).clone())]);
+        if self.undo_edits.len() > 50 {
+            self.undo_edits.remove(0);
+        }
+    }
+    fn remember_linked_edit(&mut self, anchor: EditTrack) {
+        let mut tracks = self.project.active_edit_tracks();
+        tracks.sort_by_key(|track| *track != anchor);
+        self.undo_edits.push(
+            tracks
+                .into_iter()
+                .map(|track| (track, self.project.edit(track).clone()))
+                .collect(),
+        );
         if self.undo_edits.len() > 50 {
             self.undo_edits.remove(0);
         }
@@ -71,8 +84,11 @@ impl ClipEditor {
                 )
                 .clicked()
             {
-                let (track, edit) = self.undo_edits.pop().unwrap();
-                *self.project.edit_mut(track) = edit;
+                let edits = self.undo_edits.pop().unwrap();
+                let track = edits[0].0;
+                for (track, edit) in edits {
+                    *self.project.edit_mut(track) = edit;
+                }
                 self.select_edit_track(track, 0);
                 self.stop();
                 self.changed();
@@ -93,7 +109,7 @@ impl ClipEditor {
                 timecode(self.project.video_edits[self.project.video_index].duration())
             ));
         });
-        ui.small("Select a screen row to preview/export it. Drag each piece's white ends to trim; cut splits only that track. Audio gaps become silence.");
+        ui.small("Left-drag trims all source tracks together; right-drag trims only this track. White ends shorten/extend pieces. Cut splits the selected track.");
         let label_width = 200.;
         ui.horizontal(|ui| {
             ui.allocate_exact_size(Vec2::new(label_width, 24.), egui::Sense::hover());
@@ -320,13 +336,20 @@ impl ClipEditor {
                             WHITE,
                         );
                     }
-                    if response.clicked() || response.drag_started() {
+                    if response.clicked() || response.secondary_clicked() || response.drag_started()
+                    {
                         self.select_edit_track(track, piece);
                     }
-                    if response.drag_started() {
-                        self.remember_edit(track);
-                    }
                     let key = (track, piece);
+                    if response.drag_started() {
+                        if response.drag_started_by(egui::PointerButton::Primary) {
+                            self.linked_drags.insert(key);
+                            self.remember_linked_edit(track);
+                        } else {
+                            self.linked_drags.remove(&key);
+                            self.remember_edit(track);
+                        }
+                    }
                     let mut drag = self.track_drags.remove(&key).flatten();
                     let mut start = segment.start;
                     let mut end = segment.end;
@@ -349,13 +372,21 @@ impl ClipEditor {
                             .map_or(self.clip.duration, |s| s.start);
                         start = start.clamp(lower, (end - 0.05).max(lower));
                         end = end.clamp((start + 0.05).min(upper), upper);
-                        self.project.edit_mut(track).segments[piece] =
-                            crate::model::EditSegment { start, end };
+                        if self.linked_drags.contains(&key) {
+                            self.project
+                                .trim_linked(track, piece, start, end, self.clip.duration);
+                        } else {
+                            self.project.edit_mut(track).segments[piece] =
+                                crate::model::EditSegment { start, end };
+                        }
                         self.stop();
                         self.changed();
                     }
                     if let Some(time) = change.seek {
                         self.seek(time, change.finished);
+                    }
+                    if change.finished {
+                        self.linked_drags.remove(&key);
                     }
                 }
                 // Draw gaps after waveforms so removed/trimmed areas are visibly empty.

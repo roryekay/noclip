@@ -19,6 +19,7 @@ use std::{
 const WHITE: Color32 = Color32::WHITE;
 const BLACK: Color32 = Color32::BLACK;
 type InventoryResult = Result<(Vec<Source>, Vec<audio::Microphone>), String>;
+type ClipByteSizes = Vec<(String, Option<u64>)>;
 type PreviewSlot = Arc<Mutex<Option<(u64, Arc<egui::ColorImage>)>>>;
 #[path = "tray_test.rs"]
 mod tray_test;
@@ -108,6 +109,9 @@ pub struct NoclipApp {
     search: String,
     source_picker: Option<u8>,
     delete_rx: Option<crossbeam_channel::Receiver<Result<String, String>>>,
+    clip_bytes: HashMap<String, Option<u64>>,
+    clip_bytes_rx: Option<crossbeam_channel::Receiver<ClipByteSizes>>,
+    clip_bytes_checked: Instant,
     recording: bool,
     transitioning: bool,
     busy: bool,
@@ -206,6 +210,9 @@ impl NoclipApp {
             search: String::new(),
             source_picker: None,
             delete_rx: None,
+            clip_bytes: HashMap::new(),
+            clip_bytes_rx: None,
+            clip_bytes_checked: Instant::now() - Duration::from_secs(15),
             recording: false,
             transitioning: false,
             busy: false,

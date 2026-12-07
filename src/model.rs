@@ -559,6 +559,36 @@ pub enum EditTrack {
     Audio(usize),
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+struct FileStamp {
+    path: PathBuf,
+    bytes: u64,
+    modified_ns: u128,
+}
+impl FileStamp {
+    fn read(path: &std::path::Path) -> anyhow::Result<Self> {
+        let metadata = std::fs::metadata(path)?;
+        anyhow::ensure!(
+            metadata.is_file(),
+            "Source is not a file: {}",
+            path.display()
+        );
+        Ok(Self {
+            path: path.to_path_buf(),
+            bytes: metadata.len(),
+            modified_ns: metadata
+                .modified()?
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos(),
+        })
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CachedExport {
+    signature: String,
+    output: FileStamp,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EditProject {
@@ -577,6 +607,7 @@ pub struct EditProject {
     pub last_output: Option<PathBuf>,
     pub video_edits: Vec<TrackEdit>,
     pub audio_edits: Vec<TrackEdit>,
+    pub cached_exports: Vec<CachedExport>,
 }
 impl Default for EditProject {
     fn default() -> Self {
@@ -596,10 +627,127 @@ impl Default for EditProject {
             last_output: None,
             video_edits: vec![],
             audio_edits: vec![],
+            cached_exports: vec![],
         }
     }
 }
 impl EditProject {
+    pub fn active_edit_tracks(&self) -> Vec<EditTrack> {
+        (0..self.video_edits.len())
+            .filter(|i| !self.removed_videos.contains(i))
+            .map(EditTrack::Video)
+            .chain((0..self.audio_edits.len()).map(EditTrack::Audio))
+            .collect()
+    }
+    pub fn trim_linked(
+        &mut self,
+        anchor: EditTrack,
+        piece: usize,
+        start: f64,
+        end: f64,
+        duration: f64,
+    ) -> bool {
+        let Some(before) = self.edit(anchor).segments.get(piece).copied() else {
+            return false;
+        };
+        let ds = start - before.start;
+        let de = end - before.end;
+        let targets: Vec<_> = self
+            .active_edit_tracks()
+            .into_iter()
+            .filter_map(|track| {
+                let segments = &self.edit(track).segments;
+                let index = if track == anchor {
+                    piece
+                } else {
+                    segments
+                        .iter()
+                        .enumerate()
+                        .min_by(|(_, a), (_, b)| {
+                            let distance = |s: &EditSegment| {
+                                if de.abs() < 1e-9 {
+                                    (s.start - before.start).abs()
+                                } else if ds.abs() < 1e-9 {
+                                    (s.end - before.end).abs()
+                                } else {
+                                    ((s.start + s.end) - (before.start + before.end)).abs()
+                                }
+                            };
+                            distance(a).total_cmp(&distance(b))
+                        })?
+                        .0
+                };
+                let segment = *segments.get(index)?;
+                let lower = index.checked_sub(1).map_or(0., |i| segments[i].end);
+                let upper = segments.get(index + 1).map_or(duration, |s| s.start);
+                Some((track, index, segment, lower, upper))
+            })
+            .collect();
+        let mut factor = 1_f64;
+        for (_, _, s, lower, upper) in &targets {
+            if ds < 0. {
+                factor = factor.min((s.start - lower) / -ds);
+            }
+            if de > 0. {
+                factor = factor.min((upper - s.end) / de);
+            }
+            if ds - de > 0. {
+                factor = factor.min(((s.end - s.start - 0.05).max(0.)) / (ds - de));
+            }
+        }
+        factor = factor.clamp(0., 1.);
+        if factor == 0. || (ds.abs() < 1e-9 && de.abs() < 1e-9) {
+            return false;
+        }
+        for (track, index, s, _, _) in targets {
+            self.edit_mut(track).segments[index] = EditSegment {
+                start: s.start + ds * factor,
+                end: s.end + de * factor,
+            };
+        }
+        self.sync_video_range();
+        true
+    }
+    pub fn render_signature(&self, clip: &Clip, original: bool) -> anyhow::Result<String> {
+        anyhow::ensure!(
+            !self.removed_videos.contains(&self.video_index),
+            "Choose an included screen"
+        );
+        let video = clip.video_track(self.video_index)?;
+        let audio=clip.audio.iter().enumerate().filter(|(i,_)|self.gains.get(*i).copied().unwrap_or(0.)>0.).map(|(i,track)| -> anyhow::Result<_> {
+            Ok(serde_json::json!({"source":FileStamp::read(&track.file)?,"name":track.name,"gain":self.gains[i],"edit":if original {None} else {self.audio_edits.get(i)}}))
+        }).collect::<anyhow::Result<Vec<_>>>()?;
+        Ok(serde_json::to_string(&serde_json::json!({
+            "version":1,"original":original,"video":FileStamp::read(&video.file)?,"offset":video.offset,"duration":clip.duration,
+            "audio":audio,"separate_tracks":self.separate_tracks,
+            "edit":if original {None} else {Some(serde_json::json!({"segments":self.video_edits.get(self.video_index),"canvas":self.canvas,"height":self.height,"fps":self.fps,"max_mb":self.max_mb}))}
+        }))?)
+    }
+    pub fn cached_output(&self, clip: &Clip, original: bool) -> Option<PathBuf> {
+        let signature = self.render_signature(clip, original).ok()?;
+        self.cached_exports
+            .iter()
+            .rev()
+            .find(|cached| {
+                cached.signature == signature
+                    && FileStamp::read(&cached.output.path).ok().as_ref() == Some(&cached.output)
+            })
+            .map(|cached| cached.output.path.clone())
+    }
+    pub fn remember_output(
+        &mut self,
+        signature: String,
+        path: &std::path::Path,
+    ) -> anyhow::Result<()> {
+        let output = FileStamp::read(path)?;
+        self.cached_exports
+            .retain(|cached| cached.signature != signature);
+        self.cached_exports.push(CachedExport { signature, output });
+        if self.cached_exports.len() > 24 {
+            self.cached_exports.remove(0);
+        }
+        Ok(())
+    }
     pub fn for_clip(clip: &Clip) -> Self {
         let path = clip.manifest.with_file_name("edit.json");
         let mut project: Self = std::fs::read(path)
@@ -827,6 +975,96 @@ pub fn display_clip_name(clip: &Clip) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn linked_trims_move_all_tracks_and_preserve_individual_offsets() {
+        let mut project = EditProject {
+            video_edits: vec![TrackEdit::single(0., 60.); 3],
+            audio_edits: vec![TrackEdit::single(0., 60.)],
+            removed_videos: vec![2],
+            ..Default::default()
+        };
+        assert!(project.trim_linked(EditTrack::Video(0), 0, 5., 55., 60.));
+        assert_eq!(project.video_edits[0], TrackEdit::single(5., 55.));
+        assert_eq!(project.video_edits[1], TrackEdit::single(5., 55.));
+        assert_eq!(project.audio_edits[0], TrackEdit::single(5., 55.));
+        assert_eq!(project.video_edits[2], TrackEdit::single(0., 60.));
+        project.video_edits[1].segments[0].start = 8.;
+        assert_eq!(project.video_edits[0].segments[0].start, 5.);
+        assert!(project.trim_linked(EditTrack::Video(0), 0, 7., 55., 60.));
+        assert_eq!(project.video_edits[1].segments[0].start, 10.);
+        assert_eq!(project.audio_edits[0].segments[0].start, 7.);
+    }
+    #[test]
+    fn linked_trim_stops_at_shared_bounds_without_overlapping_cuts() {
+        let mut project = EditProject {
+            video_edits: vec![TrackEdit::single(0., 10.), TrackEdit::single(2., 8.)],
+            audio_edits: vec![TrackEdit { segments: vec![] }],
+            ..Default::default()
+        };
+        assert!(project.trim_linked(EditTrack::Video(0), 0, 0., 1., 10.));
+        assert!(project.video_edits[1].duration() >= 0.05 - 1e-9);
+        assert!(project.video_edits[0].duration() > 2.);
+        assert!(project.audio_edits[0].segments.is_empty());
+    }
+    #[test]
+    fn unchanged_export_cache_survives_reload_and_rejects_real_changes() {
+        let root = std::env::current_dir()
+            .unwrap()
+            .join("test-output")
+            .join(format!(
+                "export-cache-{}",
+                chrono::Local::now().timestamp_nanos_opt().unwrap()
+            ));
+        std::fs::create_dir_all(&root).unwrap();
+        let video = root.join("video.mp4");
+        let audio = root.join("audio.wav");
+        let output = root.join("export.mp4");
+        std::fs::write(&video, [0; 20]).unwrap();
+        std::fs::write(&audio, [0; 30]).unwrap();
+        std::fs::write(&output, [0; 10]).unwrap();
+        let clip = Clip {
+            id: "cache".into(),
+            name: "cache".into(),
+            source: "screen".into(),
+            created: String::new(),
+            video: video.clone(),
+            duration: 10.,
+            fps: 60,
+            audio: vec![AudioTrack {
+                name: "audio".into(),
+                file: audio,
+            }],
+            videos: vec![],
+            thumbnail: root.join("thumb.jpg"),
+            manifest: root.join("clip.json"),
+        };
+        let mut project = EditProject::for_clip(&clip);
+        project
+            .remember_output(project.render_signature(&clip, false).unwrap(), &output)
+            .unwrap();
+        project.save(&clip).unwrap();
+        let mut project = EditProject::for_clip(&clip);
+        assert_eq!(project.cached_output(&clip, false), Some(output.clone()));
+        project.title = "renamed display title".into();
+        assert_eq!(project.cached_output(&clip, false), Some(output.clone()));
+        project.video_edits[0].segments[0].start = 1.;
+        assert!(project.cached_output(&clip, false).is_none());
+        project.video_edits[0].segments[0].start = 0.;
+        project.gains[0] = 0.5;
+        assert!(project.cached_output(&clip, false).is_none());
+        project.gains[0] = 1.;
+        project.max_mb = Some(25.);
+        assert!(project.cached_output(&clip, false).is_none());
+        project.max_mb = Some(10.);
+        assert_eq!(project.cached_output(&clip, false), Some(output.clone()));
+        std::fs::write(&video, [0; 21]).unwrap();
+        assert!(project.cached_output(&clip, false).is_none());
+        project
+            .remember_output(project.render_signature(&clip, false).unwrap(), &output)
+            .unwrap();
+        std::fs::remove_file(&output).unwrap();
+        assert!(project.cached_output(&clip, false).is_none());
+    }
     #[test]
     fn cuts_and_trims_are_independent_for_every_screen_and_audio_track() {
         let mut screens = [TrackEdit::single(0., 60.), TrackEdit::single(0., 60.)];

@@ -53,7 +53,7 @@ cargo clippy --all-targets --locked -- -D warnings
 To make the portable Windows ZIP using a local FFmpeg distribution:
 
 ```powershell
-./scripts/package.ps1 -FfmpegDirectory C:\ffmpeg\bin -BundleName Noclip-0.8.1
+./scripts/package.ps1 -FfmpegDirectory C:\ffmpeg\bin -BundleName Noclip-0.9.0
 ```
 
 The [user guide](docs/USER_GUIDE.md#develop) documents native capture, microphone, editor, group, and tray regression checks. These require an interactive Windows desktop and suitable capture/audio devices.
@@ -75,3 +75,7 @@ Replay timing uses real capture timestamps. A temporary encoder slowdown can red
 **Clip status:** pressing clip shows **clipping...** immediately; it stays until **clip captured** confirms saving succeeded, or **clip failed** reports an error. Notices preserve the current app/window state.
 
 Added applications and application audio are shown only while the app is open. Closing an app hides its rows without forgetting its recording/audio/mute/quality choices; its remembered rows return when it reopens. The saved clip grid stays visible without a view/collapse button.
+
+Each clip card shows the total size of its recording folder at the bottom left; the total for saved clips appears beside **open clips folder**. Sizes include all saved screen and audio assets, are read in the background, and refresh after recording/deletion and periodically while viewing the grid.
+
+Exports created with 0.9 are remembered across restarts. If the selected screen, edits, audio, export settings, source files, and existing output are unchanged, pressing export again immediately reopens the ready-to-share popup, without a file picker or another encode. Changing render settings/edits or deleting/changing the saved output requests a new export. Older exports can still be opened with **share window**; they gain automatic reuse after their first export with this version.

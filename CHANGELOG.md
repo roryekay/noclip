@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.9.0 — 2026-12-06
+
+- Display each saved clip folder's size at the bottom left of its card and the library total beside open clips folder. Measure all nested recording files in a background cache to keep the UI responsive.
+- Left-drag trims included video/audio/mic tracks together with shared bounds and preserved offsets. Right-drag trims only the chosen track. Linked drags undo in one step.
+- Remember verified export results across restarts. Unchanged renders reopen the existing share popup immediately; changes to edits, output options, source assets, or the output file invalidate reuse.
+
+Validation: 37 tests, clippy, primary/secondary drag checks, linked boundary and offset tests, nested recording-size checks, native unchanged-export popup reuse without rewriting media, and clip/editor UI renders.
+
 ## 0.8.1 — 2026-12-05
 
 - Hide closed added applications and application-audio rows without removing their saved choices. Show them again automatically when their app returns, including changed window titles and process IDs.

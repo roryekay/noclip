@@ -427,6 +427,7 @@ impl NoclipApp {
                 thumbnail: thumbnail.clone(),
                 manifest: directory.join("clip.json"),
             };
+            std::fs::write(&clip.video, [0u8; 16 * 1024])?;
             clip.save()?;
             self.clips.push(clip);
         }

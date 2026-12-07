@@ -1503,6 +1503,36 @@ fn validate_track_edits(
         audio_stream_count(ffmpeg, &output)? == 2,
         "Independent audio tracks were lost"
     );
+    let mut reusable = restored.clone();
+    reusable.remember_output(reusable.render_signature(clip, false)?, &output)?;
+    reusable.save(clip)?;
+    let before = fs::metadata(&output)?.modified()?;
+    let ctx = eframe::egui::Context::default();
+    let mut editor = crate::editor::ClipEditor::new(
+        clip.clone(),
+        &Settings {
+            output_dir: root.to_path_buf(),
+            ..Default::default()
+        },
+        &ctx,
+    )?;
+    anyhow::ensure!(
+        editor.reopen_cached_export(false)
+            && !editor.busy
+            && editor.completed_output.take() == Some(output.clone()),
+        "Unchanged export did not reopen its share popup"
+    );
+    anyhow::ensure!(
+        fs::metadata(&output)?.modified()? == before,
+        "Reopening an export rewrote the output file"
+    );
+    editor.project.gains[0] = 0.25;
+    anyhow::ensure!(
+        !editor.reopen_cached_export(false),
+        "Changed audio incorrectly reused an older export"
+    );
+    drop(editor);
+    println!("PASS: unchanged export reopened without encoding; changed edits invalidate reuse");
     let rms = |track: usize, start: f64| -> Result<f64> {
         let bytes = media::command(ffmpeg)
             .args(["-v", "error", "-i"])

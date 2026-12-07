@@ -42,16 +42,57 @@ impl NoclipApp {
                 Ok(id) => {
                     self.clips.retain(|c| c.id != id);
                     self.thumbnails.remove(&id);
+                    self.clip_bytes.remove(&id);
+                    self.clip_bytes_checked = Instant::now() - Duration::from_secs(15);
                     self.status =
                         "Clip moved to Windows Recycle Bin. Restore it there if needed.".into();
                 }
                 Err(error) => self.error = Some(error),
             }
         }
+        if let Some(sizes) = self
+            .clip_bytes_rx
+            .as_ref()
+            .and_then(|rx| rx.try_recv().ok())
+        {
+            self.clip_bytes_rx = None;
+            self.clip_bytes = sizes
+                .into_iter()
+                .filter(|(id, _)| self.clips.iter().any(|c| &c.id == id))
+                .collect();
+        }
+        if self.clip_bytes_rx.is_none()
+            && (self.clip_bytes_checked.elapsed() >= Duration::from_secs(10)
+                || self
+                    .clips
+                    .iter()
+                    .any(|c| !self.clip_bytes.contains_key(&c.id)))
+        {
+            self.clip_bytes_checked = Instant::now();
+            let folders: Vec<_> = self
+                .clips
+                .iter()
+                .filter_map(|c| c.manifest.parent().map(|p| (c.id.clone(), p.to_path_buf())))
+                .collect();
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            self.clip_bytes_rx = Some(rx);
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let sizes = folders
+                    .into_iter()
+                    .map(|(id, path)| (id, crate::library::recording_bytes(&path)))
+                    .collect();
+                let _ = tx.send(sizes);
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            });
+        }
         ui.horizontal_wrapped(|ui| {
             if ui.small_button("open clips folder").clicked() {
                 open_folder(&self.settings.output_dir.join("Clips"));
             }
+            let total:u64=self.clip_bytes.values().flatten().copied().sum();
+            let complete=self.clips.iter().all(|c|self.clip_bytes.get(&c.id).is_some_and(|n|n.is_some()));
+            ui.small(if complete {format!("{} total",crate::library::size_label(total))} else if self.clip_bytes_rx.is_some() {"calculating sizes…".into()} else {format!("{} total / some sizes unavailable",crate::library::size_label(total))}).on_hover_text("Storage used by saved clip recordings, including every recorded screen and audio track");
             if !self.group_outputs.is_empty() && ui.button("share last group").clicked() {
                 self.share_window =
                     crate::share::ExportWindow::from_outputs(self.group_outputs.clone(), ctx);
@@ -145,6 +186,12 @@ impl NoclipApp {
                                             }
                                         });
                                     });
+                                    ui.small(match self.clip_bytes.get(&clip.id) {
+                                        Some(Some(bytes)) => crate::library::size_label(*bytes),
+                                        Some(None) => "size unavailable".into(),
+                                        None => "calculating size...".into(),
+                                    })
+                                    .on_hover_text("Total size of this clip's recording folder");
                                 });
                             });
                         }
